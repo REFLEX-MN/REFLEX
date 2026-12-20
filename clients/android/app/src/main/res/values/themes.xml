@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Base theme for Compose - minimal setup since Compose handles theming (v2 dark) -->
+    <style name="Theme.REFLEX" parent="android:Theme.Material.NoActionBar">
+        <!-- Window background -->
+        <item name="android:windowBackground">@color/background_primary</item>
+
+        <!-- Status bar -->
+        <item name="android:statusBarColor">@color/background_primary</item>
+        <item name="android:windowLightStatusBar">false</item>
+
+        <!-- Navigation bar -->
+        <item name="android:navigationBarColor">@color/background_primary</item>
+    </style>
+</resources>

@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">REFLEX</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Нүүр</string>
+    <string name="nav_shop">Дэлгүүр</string>
+    <string name="nav_cart">Сагс</string>
+    <string name="nav_favorites">Таалагдсан</string>
+    <string name="nav_profile">Профайл</string>
+
+    <!-- Home -->
+    <string name="home_trending">Trending</string>
+    <string name="home_new_arrivals">Шинэ бүтээгдэхүүн</string>
+    <string name="home_sale">Хямдрал</string>
+    <string name="home_recently_viewed">Сүүлд үзсэн</string>
+
+    <!-- Shop -->
+    <string name="shop_search">Хайх...</string>
+    <string name="shop_filter">Шүүлтүүр</string>
+    <string name="shop_sort">Эрэмбэлэх</string>
+    <string name="shop_all">Бүгд</string>
+    <string name="shop_no_results">Хайлтын үр дүн олдсонгүй</string>
+
+    <!-- Categories -->
+    <string name="category_dresses">Даашинз</string>
+    <string name="category_tops">Цамц</string>
+    <string name="category_bottoms">Өмд</string>
+    <string name="category_outerwear">Гадуур хувцас</string>
+    <string name="category_shoes">Гутал</string>
+    <string name="category_accessories">Дагалдах хэрэгсэл</string>
+
+    <!-- Product Detail -->
+    <string name="product_add_to_cart">Сагсанд нэмэх</string>
+    <string name="product_buy_now">Одоо худалдаж авах</string>
+    <string name="product_size">Хэмжээ</string>
+    <string name="product_size_guide">Хэмжээний заавар</string>
+    <string name="product_description">Тайлбар</string>
+    <string name="product_reviews">Үнэлгээ</string>
+    <string name="product_write_review">Үнэлгээ бичих</string>
+    <string name="product_in_stock">Байгаа</string>
+    <string name="product_out_of_stock">Дууссан</string>
+    <string name="product_low_stock">Цөөн үлдсэн</string>
+    <string name="product_added_to_cart">Сагсанд нэмэгдлээ</string>
+
+    <!-- Cart -->
+    <string name="cart_empty">Таны сагс хоосон байна</string>
+    <string name="cart_empty_subtitle">Дэлгүүрээс бүтээгдэхүүн сонгоно уу</string>
+    <string name="cart_checkout">Төлбөр төлөх</string>
+    <string name="cart_subtotal">Дүн</string>
+    <string name="cart_delivery">Хүргэлт</string>
+    <string name="cart_total">Нийт</string>
+    <string name="cart_remove">Устгах</string>
+
+    <!-- Delivery -->
+    <string name="delivery_option">Хүргэлтийн сонголт</string>
+    <string name="delivery_home">Хүргэлт</string>
+    <string name="delivery_home_subtitle">1-3 хоногт хүргэнэ</string>
+    <string name="delivery_pickup">Дэлгүүрээс авах</string>
+    <string name="delivery_pickup_subtitle">Үнэгүй, өнөөдөр авах боломжтой</string>
+
+    <!-- Checkout -->
+    <string name="checkout_title">Захиалга баталгаажуулах</string>
+    <string name="checkout_address">Хаяг</string>
+    <string name="checkout_address_hint">Хаягаа оруулна уу</string>
+    <string name="checkout_phone">Утасны дугаар</string>
+    <string name="checkout_phone_hint">99001234</string>
+    <string name="checkout_notes">Нэмэлт тайлбар</string>
+    <string name="checkout_notes_hint">Тусгай хүсэлт байвал бичнэ үү</string>
+    <string name="checkout_place_order">Захиалах</string>
+
+    <!-- Payment -->
+    <string name="payment_title">Төлбөр төлөх</string>
+    <string name="payment_select_bank">Банк сонгоно уу</string>
+    <string name="payment_waiting">Төлбөр хүлээгдэж байна...</string>
+    <string name="payment_timeout">Төлбөрийн хугацаа дууссан</string>
+    <string name="payment_success">Төлбөр амжилттай</string>
+    <string name="payment_failed">Төлбөр амжилтгүй</string>
+    <string name="payment_cancel">Цуцлах</string>
+
+    <!-- Order -->
+    <string name="order_confirmed">Захиалга баталгаажлаа!</string>
+    <string name="order_id">Захиалгын дугаар</string>
+    <string name="order_view">Захиалга харах</string>
+    <string name="order_continue_shopping">Үргэлжлүүлэн худалдан авах</string>
+
+    <!-- Order Status -->
+    <string name="order_status_pending">Хүлээгдэж байна</string>
+    <string name="order_status_confirmed">Баталгаажсан</string>
+    <string name="order_status_processing">Бэлтгэж байна</string>
+    <string name="order_status_shipped">Илгээсэн</string>
+    <string name="order_status_delivered">Хүргэгдсэн</string>
+    <string name="order_status_cancelled">Цуцлагдсан</string>
+
+    <!-- Profile -->
+    <string name="profile_orders">Захиалгууд</string>
+    <string name="profile_help">Тусламж</string>
+    <string name="profile_contact">Холбоо барих</string>
+    <string name="profile_terms">Үйлчилгээний нөхцөл</string>
+    <string name="profile_sign_out">Гарах</string>
+    <string name="profile_sign_in">Нэвтрэх</string>
+    <string name="profile_guest">Зочин хэрэглэгч</string>
+
+    <!-- Auth -->
+    <string name="auth_phone_title">Утасны дугаараа оруулна уу</string>
+    <string name="auth_phone_subtitle">Баталгаажуулах код илгээх болно</string>
+    <string name="auth_otp_title">Баталгаажуулах код</string>
+    <string name="auth_otp_subtitle">%s дугаарт илгээсэн кодыг оруулна уу</string>
+    <string name="auth_send_code">Код илгээх</string>
+    <string name="auth_verify">Баталгаажуулах</string>
+    <string name="auth_resend_code">Код дахин илгээх</string>
+
+    <!-- Favorites -->
+    <string name="favorites_empty">Таалагдсан бүтээгдэхүүн байхгүй байна</string>
+    <string name="favorites_empty_subtitle">Зүрхэн дээр дарж хадгална уу</string>
+
+    <!-- Common -->
+    <string name="loading">Уншиж байна...</string>
+    <string name="error">Алдаа гарлаа</string>
+    <string name="retry">Дахин оролдох</string>
+    <string name="cancel">Цуцлах</string>
+    <string name="ok">За</string>
+    <string name="save">Хадгалах</string>
+    <string name="delete">Устгах</string>
+    <string name="edit">Засах</string>
+    <string name="close">Хаах</string>
+    <string name="back">Буцах</string>
+    <string name="done">Дууслаа</string>
+    <string name="continue_text">Үргэлжлүүлэх</string>
+    <string name="browse_shop">Дэлгүүр үзэх</string>
+
+    <!-- Currency -->
+    <string name="currency_format">%s₮</string>
+
+    <!-- Network -->
+    <string name="network_offline">Интернэт холболт байхгүй</string>
+    <string name="network_error">Сүлжээний алдаа гарлаа</string>
+    <string name="notification_channel_name">REFLEX updates</string>
+    <string name="notification_channel_description">Order and storefront notifications</string>
+</resources>

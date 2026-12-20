@@ -1,0 +1,92 @@
+# Xcode
+build/
+DerivedData/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+.swiftpm/xcode/xcuserdata/
+**/.swiftpm/xcode/xcuserdata/
+
+# Swift Package Manager
+.build/
+Packages/
+*.resolved
+!clients/ios/REFLEX.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+# CocoaPods
+Pods/
+
+# macOS
+.DS_Store
+*.swp
+*~
+
+# Environment
+.env
+.env.local
+
+# Node
+node_modules/
+npm-debug.log*
+*.tsbuildinfo
+/shared/contracts/dist/
+/backend/functions/vendor/contracts/dist/
+/backend/functions/scripts/generate-openapi.d.ts
+/backend/functions/scripts/generate-openapi.js
+/backend/functions/scripts/generate-openapi.js.map
+
+# Firebase
+.firebase/
+firebase-debug.log
+firestore-debug.log
+
+# Local release/upload artifacts
+tmp-upload/
+tmp-upload-*/
+*.xcarchive/
+
+# IDE
+.idea/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+**/*.xcworkspace/xcuserdata/
+**/*.xcodeproj/xcuserdata/
+/backend/functions/lib/
+clients/ios/REFLEXCore/.cache/
+firebase-service-account.json
+remoteconfig.json
+.claude/secrets.md
+.claude/worktrees/
+
+# Repo-root scratch screenshots (do not commit)
+/heatmap-*.png
+/reflex-admin.png
+/reflex-main.png
+/reflex-main-top.png
+
+# Local service configuration, private data and signing files
+.env.*
+!.env.example
+.firebaserc
+**/GoogleService-Info*.plist
+**/google-services.json
+**/*service-account*.json
+**/*firebase-adminsdk*.json
+*.p8
+*.p12
+*.key
+*.pem
+*.mobileprovision
+*.jks
+*.keystore
+*.log
+*.xcresult/
+*.ipa
+*.aab
+*.apk
+*.sqlite*
+*.har
+*.xip
+*.tfstate*
+/backups/
+/exports/

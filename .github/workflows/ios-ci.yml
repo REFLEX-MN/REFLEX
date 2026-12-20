@@ -1,0 +1,35 @@
+name: iOS CI
+
+on:
+  push:
+    branches: [main]
+    paths: &ios
+      - "clients/ios/**"
+      - ".github/workflows/ios-ci.yml"
+      - ".github/actions/ios-checks/**"
+      - ".github/fixtures/*.plist"
+  pull_request:
+    paths: *ios
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install demo Firebase settings
+        run: |
+          for target in REFLEX REFLEXAdmin; do
+            cp ".github/fixtures/$target.plist" "clients/ios/$target/GoogleService-Info.plist"
+          done
+      - uses: ./.github/actions/ios-checks

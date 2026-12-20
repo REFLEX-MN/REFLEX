@@ -1,0 +1,562 @@
+package mn.reflex.feature.checkout
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlin.math.max
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import mn.reflex.core.common.AnalyticsTracker
+import mn.reflex.core.common.Constants
+import mn.reflex.core.data.session.CheckoutSessionStore
+import mn.reflex.core.data.session.PendingCheckoutSession
+import mn.reflex.core.domain.model.ExternalLinkPolicy
+import mn.reflex.core.domain.model.ExternalLinkValidationResult
+import mn.reflex.core.domain.model.PaymentStatus
+import mn.reflex.core.domain.model.QPayCheckoutStatus
+import mn.reflex.core.domain.model.QPayDeepLink
+import mn.reflex.core.domain.model.QPayInvoice
+import mn.reflex.core.domain.repository.CartRepository
+import mn.reflex.core.network.qpay.QPayDataSource
+import javax.inject.Inject
+
+data class QPayPaymentUiState(
+    val invoice: QPayInvoice? = null,
+    val amount: Long = 0,
+    val deepLinks: List<QPayDeepLink> = emptyList(),
+    val isPolling: Boolean = false,
+    val isFinalizingOrder: Boolean = false,
+    val isPaid: Boolean = false,
+    val completionResult: CheckoutCompletionResult? = null,
+    val remainingSeconds: Int = 300,
+    val error: String? = null,
+    val isTimeout: Boolean = false,
+    val bankAppPrompt: QPayDeepLink? = null
+)
+
+@HiltViewModel
+class QPayPaymentViewModel @Inject constructor(
+    savedStateHandle: SavedStateHandle,
+    private val qpayDataSource: QPayDataSource,
+    private val cartRepository: CartRepository,
+    private val checkoutSessionStore: CheckoutSessionStore,
+    private val analyticsTracker: AnalyticsTracker
+) : ViewModel() {
+
+    private val orderId: String = savedStateHandle.get<String>("orderId") ?: ""
+    private val amount: Long = savedStateHandle.get<Long>("amount") ?: 0L
+
+    private val _uiState = MutableStateFlow(QPayPaymentUiState(amount = amount))
+    val uiState = _uiState.asStateFlow()
+
+    private var pollingJob: Job? = null
+    private var timerJob: Job? = null
+    private var foregroundCheckJob: Job? = null
+    private var timeoutCheckJob: Job? = null
+    private var hasTrackedScreen = false
+
+    init {
+        loadSessionData()
+    }
+
+    private fun loadSessionData() {
+        val session = checkoutSessionStore.pendingSession.value
+        if (session == null || session.orderId != orderId) {
+            _uiState.update {
+                it.copy(
+                    error = "Төлбөрийн сесс олдсонгүй. Буцаж дахин оролдоно уу.",
+                    isPolling = false
+                )
+            }
+            analyticsTracker.trackEvent("payment_session_missing")
+            return
+        }
+        if (isSessionExpired(session)) {
+            onSessionTimedOut()
+            return
+        }
+        if (session.finalizationState == PendingCheckoutSession.FINALIZATION_FINALIZED) {
+            emitCompletion(session)
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                invoice = session.invoice,
+                amount = if (amount > 0) amount else session.amount,
+                deepLinks = session.invoice.deepLinks,
+                isPolling = true,
+                error = null,
+                remainingSeconds = remainingSecondsFor(session)
+            )
+        }
+
+        startTimer(session)
+        startPolling()
+    }
+
+    private fun startPolling() {
+        pollingJob?.cancel()
+        _uiState.update { it.copy(isPolling = true, error = null) }
+        pollingJob = viewModelScope.launch {
+            try {
+                qpayDataSource.pollCheckoutStatus(orderId).collect { response ->
+                    handleCheckoutStatus(response, restartPollingOnPending = false)
+                }
+            } catch (_: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isPolling = false,
+                        error = "Төлбөрийн төлөв шалгахад алдаа гарлаа. Дахин оролдоно уу."
+                    )
+                }
+                analyticsTracker.trackEvent(
+                    "payment_failure",
+                    mapOf("reason_code" to "status_check_error")
+                )
+            }
+        }
+    }
+
+    fun onAppResumed() {
+        val state = _uiState.value
+        if (state.isTimeout || state.isFinalizingOrder || state.completionResult != null) return
+        if (foregroundCheckJob?.isActive == true) return
+        val session = checkoutSessionStore.pendingSession.value
+        if (session == null || session.orderId != orderId) {
+            _uiState.update {
+                it.copy(
+                    isPolling = false,
+                    error = "Төлбөрийн сесс олдсонгүй. Буцаж дахин оролдоно уу."
+                )
+            }
+            return
+        }
+        if (isSessionExpired(session)) {
+            onSessionTimedOut()
+            return
+        }
+        if (session.finalizationState == PendingCheckoutSession.FINALIZATION_FINALIZED) {
+            emitCompletion(session)
+            return
+        }
+
+        foregroundCheckJob = viewModelScope.launch {
+            checkCheckoutStatus(restartPollingOnPending = pollingJob?.isActive != true)
+        }
+    }
+
+    fun trackScreen() {
+        if (hasTrackedScreen) return
+        hasTrackedScreen = true
+        analyticsTracker.trackEvent(
+            "screen_view",
+            mapOf(
+                "screen_name" to "QPay Payment",
+                "screen_class" to "QPay Payment"
+            )
+        )
+    }
+
+    private suspend fun checkCheckoutStatus(restartPollingOnPending: Boolean) {
+        try {
+            val response = qpayDataSource.getCheckoutStatus(orderId)
+            val handled = handleCheckoutStatus(response, restartPollingOnPending = false)
+            if (!handled && restartPollingOnPending && !_uiState.value.isTimeout) {
+                startPolling()
+            }
+        } catch (_: Exception) {
+            _uiState.update {
+                it.copy(
+                    isPolling = false,
+                    error = "Төлбөрийн төлөв шалгахад алдаа гарлаа. Дахин оролдоно уу."
+                )
+            }
+            analyticsTracker.trackEvent(
+                "payment_failure",
+                mapOf("reason_code" to "status_check_error")
+            )
+        }
+    }
+
+    private fun handleCheckoutStatus(
+        response: QPayCheckoutStatus,
+        restartPollingOnPending: Boolean
+    ): Boolean {
+        if (response.isPaid) {
+            _uiState.update { it.copy(isPaid = true, isPolling = false, error = null) }
+            timerJob?.cancel()
+            pollingJob?.cancel()
+            completePaidOrder()
+            return true
+        }
+
+        val terminalFailure = terminalFailureFor(response)
+        if (terminalFailure != null) {
+            checkoutSessionStore.completePendingRequest(orderId)
+            timerJob?.cancel()
+            pollingJob?.cancel()
+            if (terminalFailure.reasonCode == "expired") {
+                markSessionTimedOut()
+            } else {
+                val session = checkoutSessionStore.pendingSession.value
+                _uiState.update {
+                    it.copy(
+                        isPolling = false,
+                        isFinalizingOrder = false,
+                        isPaid = false,
+                        error = terminalFailure.message
+                    )
+                }
+                analyticsTracker.trackEvent(
+                    "payment_failure",
+                    (session?.orderIdentityParams().orEmpty() +
+                        mapOf("reason_code" to terminalFailure.reasonCode))
+                )
+            }
+            return true
+        }
+
+        _uiState.update { it.copy(error = null) }
+        if (restartPollingOnPending && !_uiState.value.isTimeout) {
+            startPolling()
+        }
+        return false
+    }
+
+    private fun startTimer(session: PendingCheckoutSession) {
+        timerJob?.cancel()
+        timerJob = viewModelScope.launch {
+            var remaining = remainingSecondsFor(session)
+            if (remaining <= 0) {
+                onSessionTimedOut()
+                return@launch
+            }
+            while (remaining > 0) {
+                _uiState.update { it.copy(remainingSeconds = remaining) }
+                delay(1000)
+                remaining--
+            }
+            onSessionTimedOut()
+        }
+    }
+
+    private fun completePaidOrder() {
+        if (_uiState.value.isFinalizingOrder || _uiState.value.completionResult != null) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isFinalizingOrder = true, isPolling = false, error = null) }
+
+            val session = checkoutSessionStore.pendingSession.value
+            if (session == null) {
+                _uiState.update {
+                    it.copy(
+                        isFinalizingOrder = false,
+                        error = "Захиалгын мэдээлэл олдсонгүй. Буцаж дахин оролдоно уу."
+                    )
+                }
+                return@launch
+            }
+            if (session.finalizationState == PendingCheckoutSession.FINALIZATION_FINALIZED) {
+                emitCompletion(session)
+                return@launch
+            }
+
+            try {
+                checkoutSessionStore.updateFinalizationState(PendingCheckoutSession.FINALIZATION_FINALIZING)
+                analyticsTracker.trackEvent(
+                    "order_finalize_started",
+                    session.orderFinalizeParams()
+                )
+                if (session.clearCartOnSuccess) {
+                    cartRepository.clearCart()
+                }
+                analyticsTracker.trackEvent("order_finalize_success", session.orderIdentityParams())
+                analyticsTracker.trackEvent("payment_success", session.orderIdentityParams())
+                analyticsTracker.trackEvent(
+                    "purchase",
+                    session.purchaseParams()
+                )
+                checkoutSessionStore.updateFinalizationState(
+                    PendingCheckoutSession.FINALIZATION_FINALIZED,
+                    finalizedAtMs = System.currentTimeMillis()
+                )
+                emitCompletion(checkoutSessionStore.pendingSession.value ?: session)
+            } catch (e: Exception) {
+                analyticsTracker.trackEvent(
+                    "payment_failure",
+                    session.orderIdentityParams() + mapOf("reason_code" to "finalize_error")
+                )
+                analyticsTracker.trackEvent(
+                    "payment_finalize_error",
+                    session.orderIdentityParams() + mapOf("reason_code" to "finalize_error")
+                )
+                analyticsTracker.trackEvent(
+                    "order_finalize_failed",
+                    session.orderFinalizeParams() + mapOf(
+                        "reason_code" to "finalize_error",
+                        "error_message" to (e.message ?: "finalize_error")
+                    )
+                )
+                checkoutSessionStore.updateFinalizationState(PendingCheckoutSession.FINALIZATION_FAILED)
+                _uiState.update {
+                    it.copy(
+                        isFinalizingOrder = false,
+                        isPaid = true,
+                        error = e.message ?: "Захиалга баталгаажуулахад алдаа гарлаа"
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryStatusCheck() {
+        foregroundCheckJob?.cancel()
+        foregroundCheckJob = viewModelScope.launch {
+            _uiState.update { it.copy(error = null) }
+            checkCheckoutStatus(restartPollingOnPending = true)
+        }
+    }
+
+    fun retryFinalizeOrder() {
+        val session = checkoutSessionStore.pendingSession.value
+        analyticsTracker.trackEvent(
+            "order_finalize_retry",
+            session?.orderIdentityParams() ?: mapOf("reason_code" to "finalize_error")
+        )
+        completePaidOrder()
+    }
+
+    fun consumeCompletionResult() {
+        if (checkoutSessionStore.pendingSession.value?.finalizationState ==
+            PendingCheckoutSession.FINALIZATION_FINALIZED
+        ) {
+            checkoutSessionStore.clearPendingSession(orderId)
+        }
+        _uiState.update { it.copy(completionResult = null) }
+    }
+
+    fun openBankApp(context: Context, deepLink: QPayDeepLink) {
+        when (val validation = ExternalLinkPolicy.validateBankLink(deepLink)) {
+            is ExternalLinkValidationResult.Allowed -> {
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(validation.uri)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        validation.packageName?.let(::setPackage)
+                    })
+                } catch (_: Exception) {
+                    _uiState.update { it.copy(error = null, bankAppPrompt = deepLink) }
+                }
+            }
+            is ExternalLinkValidationResult.Rejected -> {
+                _uiState.update { it.copy(error = "Банкны холбоос хүчингүй байна") }
+            }
+        }
+    }
+
+    fun openPlayStoreForBank(context: Context, deepLink: QPayDeepLink) {
+        val query = Uri.encode(deepLink.name)
+        val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=$query&c=apps")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val webIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://play.google.com/store/search?q=$query&c=apps")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        try {
+            context.startActivity(marketIntent)
+        } catch (_: Exception) {
+            try {
+                context.startActivity(webIntent)
+            } catch (_: Exception) {
+                _uiState.update { it.copy(error = "Play Store нээхэд алдаа гарлаа.") }
+            }
+        }
+    }
+
+    fun consumeBankAppPrompt() {
+        _uiState.update { it.copy(bankAppPrompt = null) }
+    }
+
+    fun clearError() {
+        _uiState.update { it.copy(error = null) }
+    }
+
+    fun cancel(onCancelled: () -> Unit = {}) {
+        pollingJob?.cancel()
+        timerJob?.cancel()
+        foregroundCheckJob?.cancel()
+        viewModelScope.launch {
+            try {
+                qpayDataSource.cancelCheckout(orderId)
+            } catch (_: Exception) {
+                _uiState.update {
+                    it.copy(error = "Төлбөрийн нэхэмжлэл цуцлагдсангүй. Интернэтээ шалгаад дахин оролдоно уу.")
+                }
+                return@launch
+            }
+
+            val session = checkoutSessionStore.pendingSession.value
+            if (session != null) {
+                analyticsTracker.trackEvent(
+                    "checkout_abandoned",
+                    session.checkoutAbandonedParams("payment")
+                )
+            }
+            analyticsTracker.trackEvent(
+                "payment_failure",
+                (session?.orderIdentityParams().orEmpty() + mapOf("reason_code" to "cancelled"))
+            )
+            analyticsTracker.trackEvent("payment_cancel", session?.orderIdentityParams().orEmpty())
+            checkoutSessionStore.clearPendingSession(orderId)
+            onCancelled()
+        }
+    }
+
+    override fun onCleared() {
+        pollingJob?.cancel()
+        timerJob?.cancel()
+        foregroundCheckJob?.cancel()
+        timeoutCheckJob?.cancel()
+    }
+
+    private data class TerminalPaymentFailure(
+        val reasonCode: String,
+        val message: String
+    )
+
+    private fun terminalFailureFor(response: QPayCheckoutStatus): TerminalPaymentFailure? {
+        if (response.status.equals("cancelled", ignoreCase = true)) {
+            return TerminalPaymentFailure(
+                reasonCode = "cancelled",
+                message = "Захиалга цуцлагдсан байна."
+            )
+        }
+
+        return when {
+            response.paymentStatus.equals("expired", ignoreCase = true) ->
+                TerminalPaymentFailure(
+                    reasonCode = "expired",
+                    message = "Төлбөрийн хугацаа дууссан"
+                )
+            response.paymentStatus.equals("failed", ignoreCase = true) ->
+                TerminalPaymentFailure(
+                    reasonCode = "failed",
+                    message = "Төлбөр амжилтгүй боллоо. Дахин оролдоно уу."
+                )
+            response.paymentStatus.equals("refunded", ignoreCase = true) ->
+                TerminalPaymentFailure(
+                    reasonCode = "refunded",
+                    message = "Төлбөр буцаагдсан байна."
+                )
+            else -> null
+        }
+    }
+
+    private fun emitCompletion(session: PendingCheckoutSession) {
+        _uiState.update {
+            it.copy(
+                invoice = session.invoice,
+                amount = if (amount > 0) amount else session.amount,
+                deepLinks = session.invoice.deepLinks,
+                isFinalizingOrder = false,
+                isPaid = true,
+                isPolling = false,
+                error = null,
+                completionResult = CheckoutCompletionResult(
+                    orderId = session.orderId,
+                    amount = if (amount > 0) amount else session.amount,
+                    deliveryOption = session.deliveryOption,
+                    paymentStatus = PaymentStatus.PAID
+                )
+            )
+        }
+    }
+
+    private fun onSessionTimedOut() {
+        if (timeoutCheckJob?.isActive == true) return
+        timeoutCheckJob = viewModelScope.launch {
+            val status = try {
+                qpayDataSource.getCheckoutStatus(orderId)
+            } catch (_: Exception) {
+                null
+            }
+            if (status == null || !handleCheckoutStatus(status, restartPollingOnPending = false)) {
+                markSessionTimedOut()
+            }
+        }
+    }
+
+    private fun markSessionTimedOut() {
+        val session = checkoutSessionStore.pendingSession.value
+        _uiState.update {
+            it.copy(
+                isTimeout = true,
+                isPolling = false,
+                error = null,
+                remainingSeconds = 0
+            )
+        }
+        analyticsTracker.trackEvent(
+            "payment_failure",
+            (session?.orderIdentityParams().orEmpty() + mapOf("reason_code" to "timeout"))
+        )
+        if (session != null) {
+            analyticsTracker.trackEvent("payment_timeout", session.orderIdentityParams())
+        } else {
+            analyticsTracker.trackEvent("payment_timeout")
+        }
+        pollingJob?.cancel()
+        timerJob?.cancel()
+    }
+
+    private fun isSessionExpired(session: PendingCheckoutSession): Boolean {
+        return System.currentTimeMillis() - session.createdAtMs >= Constants.QPAY_TIMEOUT_MS
+    }
+
+    private fun remainingSecondsFor(session: PendingCheckoutSession): Int {
+        val remainingMs = Constants.QPAY_TIMEOUT_MS - (System.currentTimeMillis() - session.createdAtMs)
+        return max(0, (remainingMs / 1000L).toInt())
+    }
+
+    private fun PendingCheckoutSession.orderIdentityParams(): Map<String, String> =
+        mapOf(
+            "transaction_id" to orderId,
+            "invoice_id" to invoice.invoiceId
+        )
+
+    private fun PendingCheckoutSession.orderFinalizeParams(): Map<String, String> =
+        orderIdentityParams() + mapOf(
+            "item_count" to itemCount.toString(),
+            "value" to amount.toString(),
+            "currency" to "MNT",
+            "delivery_option" to deliveryOption
+        )
+
+    private fun PendingCheckoutSession.purchaseParams(): Map<String, String> =
+        orderIdentityParams() + mapOf(
+            "value" to amount.toString(),
+            "currency" to "MNT",
+            "items_count" to itemCount.toString()
+        )
+
+    private fun PendingCheckoutSession.checkoutAbandonedParams(step: String): Map<String, String> =
+        mapOf(
+            "checkout_step" to step,
+            "value" to amount.toString(),
+            "currency" to "MNT",
+            "items_count" to itemCount.toString()
+        )
+}

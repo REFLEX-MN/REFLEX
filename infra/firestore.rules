@@ -1,0 +1,166 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.role == 'admin';
+    }
+
+    function isStaff() {
+      return isAuthenticated() &&
+        (request.auth.token.role == 'admin' || request.auth.token.role == 'staff');
+    }
+
+    function isValidOrderPhone(phone) {
+      return phone is string &&
+        (
+          phone.matches('^[0-9]{8}$') ||
+          phone.matches('^\\+976[0-9]{8}$')
+        );
+    }
+
+    function ownerCanCreateUserProfile() {
+      return request.resource.data.keys().hasOnly([
+        'phone',
+        'role',
+        'favorites',
+        'addresses',
+        'fullName',
+        'email',
+        'avatarUrl',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      request.resource.data.role == 'customer' &&
+      (!request.resource.data.keys().hasAny(['phone']) || isValidOrderPhone(request.resource.data.phone));
+    }
+
+    function ownerCanUpdateUserProfile() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        'fullName',
+        'email',
+        'avatarUrl',
+        'addresses',
+        'favorites',
+        'updatedAt'
+      ]) &&
+      request.resource.data.role == resource.data.role &&
+      request.resource.data.createdAt == resource.data.createdAt &&
+      request.resource.data.phone == resource.data.phone;
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && ownerCanCreateUserProfile();
+      allow update: if isOwner(userId) && ownerCanUpdateUserProfile();
+      allow delete: if false;
+    }
+
+    match /products/{productId} {
+      allow read: if isStaff() || resource.data.status == 'active';
+      allow write: if false;
+    }
+
+    match /categories/{document=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /campaigns/{document=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /homeSettings/{document=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /appSettings/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /orders/{orderId} {
+      allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /orderEvents/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /payments/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /deliveryMetadata/{document=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /deliveryJobs/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /reviews/{reviewId} {
+      allow read: if resource.data.status == 'approved' ||
+        (isAuthenticated() && resource.data.userId == request.auth.uid) ||
+        isStaff();
+      allow create: if false;
+      allow update, delete: if false;
+    }
+
+    match /feedback/{feedbackId} {
+      allow create: if isAuthenticated() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.keys().hasOnly([
+          'userId', 'type', 'message', 'npsRating', 'appVersion', 'deviceInfo', 'createdAt'
+        ]) &&
+        request.resource.data.type is string &&
+        request.resource.data.type in ['bug', 'nps', 'feature_request', 'general'] &&
+        request.resource.data.message is string &&
+        request.resource.data.message.size() > 0 &&
+        request.resource.data.message.size() <= 5000 &&
+        (!('npsRating' in request.resource.data) ||
+          (request.resource.data.npsRating is int &&
+           request.resource.data.npsRating >= 0 &&
+           request.resource.data.npsRating <= 10)) &&
+        request.resource.data.createdAt != null;
+      allow read, update, delete: if false;
+    }
+
+    match /deviceInstallations/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /notificationPreferences/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /notifications/{documentId} {
+      allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /auditLogs/{document=**} {
+      allow read: if isStaff();
+      allow write: if false;
+    }
+
+    match /opsState/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /adminAllowlist/{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

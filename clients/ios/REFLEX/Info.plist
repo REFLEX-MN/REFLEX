@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>app-1-1234567890-ios-0000000000000000000000</string>
+				<string>$(REFLEX_AUTH_QA_CALLBACK_SCHEME)</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>reflex</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>reflex-admin</string>
+		<string>comgooglemaps</string>
+		<string>khanbank</string>
+		<string>golomtbank</string>
+		<string>tdbmbank</string>
+		<string>tdbonline</string>
+		<string>statebank</string>
+		<string>xacbank</string>
+		<string>mbank</string>
+		<string>bogdbank</string>
+		<string>capitronbank</string>
+		<string>mostmoney</string>
+		<string>socialpay</string>
+		<string>hipay</string>
+		<string>qpay</string>
+		<string>pocket</string>
+		<string>monpay</string>
+		<string>nibank</string>
+		<string>transbank</string>
+		<string>ckbank</string>
+	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>REFLEX_APP_CHECK_DEBUG</key>
+	<string>$(REFLEX_APP_CHECK_DEBUG)</string>
+	<key>REFLEX_BACKEND_BASE_URL</key>
+	<string>$(REFLEX_BACKEND_BASE_URL)</string>
+	<key>REFLEX_ENV_NAME</key>
+	<string>$(REFLEX_ENV_NAME)</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
+	<key>UIAppFonts</key>
+	<array>
+		<string>PlayfairDisplay-Regular.ttf</string>
+	</array>
+</dict>
+</plist>

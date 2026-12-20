@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>mn.reflex.admin</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>reflex-admin</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>app-1-1234567890-ios-1111111111111111111111</string>
+				<string>$(REFLEX_AUTH_QA_CALLBACK_SCHEME)</string>
+			</array>
+		</dict>
+	</array>
+	<key>REFLEX_APP_CHECK_DEBUG</key>
+	<string>$(REFLEX_APP_CHECK_DEBUG)</string>
+	<key>REFLEX_APP_REVIEW_DEMO_ENABLED</key>
+	<string>$(REFLEX_APP_REVIEW_DEMO_ENABLED)</string>
+	<key>REFLEX_BACKEND_BASE_URL</key>
+	<string>$(REFLEX_BACKEND_BASE_URL)</string>
+	<key>REFLEX_ENV_NAME</key>
+	<string>$(REFLEX_ENV_NAME)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
+</dict>
+</plist>

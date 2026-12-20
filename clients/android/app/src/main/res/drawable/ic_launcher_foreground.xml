@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- R letter for REFLEX -->
+    <path
+        android:fillColor="#E10600"
+        android:pathData="M38,32h14c6,0 11,2 14,6c3,4 4,8 4,13c0,4 -1,8 -3,11c-2,3 -5,5 -9,6l14,20h-10l-13,-19h-5v19h-8v-56zM46,61h6c3,0 6,-1 8,-3c2,-2 3,-5 3,-8c0,-3 -1,-6 -3,-8c-2,-2 -5,-3 -8,-3h-6v22z"/>
+</vector>

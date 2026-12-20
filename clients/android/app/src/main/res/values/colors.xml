@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand Colors (v2 dark; legacy names kept, values retuned) -->
+    <color name="reflex_red">#E10600</color>
+    <color name="reflex_black">#FFFFFF</color>
+    <color name="reflex_white">#000000</color>
+    <color name="reflex_cream">#0A0A0A</color>
+    <color name="reflex_gray">#9A9A9A</color>
+    <color name="reflex_light_gray">#1F1F1F</color>
+
+    <!-- Semantic Colors -->
+    <color name="text_primary">#FFFFFF</color>
+    <color name="text_secondary">#9A9A9A</color>
+    <color name="background_primary">#000000</color>
+    <color name="background_secondary">#0A0A0A</color>
+
+    <!-- Status Colors -->
+    <color name="success">#34C759</color>
+    <color name="warning">#FF9500</color>
+    <color name="error">#FF3B30</color>
+</resources>

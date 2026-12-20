@@ -1,0 +1,124 @@
+import { getBoxfoxConfig } from "../../config";
+import { badRequest, conflict } from "../errors";
+
+type BoxfoxTokenCache = {
+    token: string;
+    expiresAt: number;
+};
+
+let tokenCache: BoxfoxTokenCache | null = null;
+let tokenRequest: Promise<string> | null = null;
+
+const REQUEST_TIMEOUT_MS = 30_000;
+
+async function getBoxfoxToken(): Promise<string> {
+    if (tokenCache && tokenCache.expiresAt > Date.now() + 60_000) {
+        return tokenCache.token;
+    }
+
+    if (!tokenRequest) {
+        tokenRequest = requestBoxfoxToken().finally(() => {
+            tokenRequest = null;
+        });
+    }
+    return tokenRequest;
+}
+
+async function requestBoxfoxToken(): Promise<string> {
+    const boxfoxConfig = getBoxfoxConfig();
+    if (!boxfoxConfig.username || !boxfoxConfig.password) {
+        badRequest("boxfox_config_missing", "Boxfox credentials are not configured");
+    }
+
+    const response = await fetch(`${boxfoxConfig.baseUrl}/token`, {
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+            username: boxfoxConfig.username,
+            password: boxfoxConfig.password,
+        }),
+    });
+
+    if (!response.ok) {
+        conflict("boxfox_auth_failed", `Boxfox auth failed with status ${response.status}`);
+    }
+
+    const body = await response.json() as { token?: string };
+    if (!body.token) {
+        badRequest("boxfox_auth_invalid", "Boxfox auth response is invalid");
+    }
+    tokenCache = {
+        token: body.token,
+        expiresAt: Date.now() + (55 * 60_000),
+    };
+    return body.token;
+}
+
+async function authedBoxfoxRequest<T>(path: string, init: RequestInit): Promise<T> {
+    const boxfoxConfig = getBoxfoxConfig();
+    const token = await getBoxfoxToken();
+    const response = await fetch(`${boxfoxConfig.baseUrl}${path}`, {
+        ...init,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        headers: {
+            ...(init.headers || {}),
+            "Content-Type": "application/json",
+            token,
+        },
+    });
+
+    if (!response.ok) {
+        conflict("boxfox_request_failed", `Boxfox request failed with status ${response.status}`);
+    }
+
+    return response.json() as Promise<T>;
+}
+
+export async function fetchBoxfoxGeoMetadata() {
+    const boxfoxConfig = getBoxfoxConfig();
+    const response = await fetch(`${boxfoxConfig.baseUrl}/duureg_list`, {
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+        conflict("boxfox_geo_failed", `Boxfox geo sync failed with status ${response.status}`);
+    }
+    const body = await response.json() as {
+        duuregList?: Array<{ id?: number; code?: string; name?: string }>;
+        horooList?: Array<{ id?: number; code?: string; name?: string; duuregId?: number }>;
+    };
+
+    return {
+        duuregList: (body.duuregList || []).filter((entry) => entry.id && entry.name),
+        horooList: (body.horooList || []).filter((entry) => entry.id && entry.name && entry.duuregId),
+    };
+}
+
+export async function createBoxfoxOrder(input: {
+    phone: string;
+    horooId: number;
+    address: string;
+    memo: string;
+    remoteId: string;
+    products: Array<{ code: string; qty: number }>;
+}) {
+    return authedBoxfoxRequest<{ id?: number; sid?: string }>("/order_create", {
+        method: "POST",
+        body: JSON.stringify(input),
+    });
+}
+
+export async function deleteBoxfoxOrder(sid: string) {
+    return authedBoxfoxRequest<{ deleted?: boolean }>("/order_delete", {
+        method: "POST",
+        body: JSON.stringify({ sid }),
+    });
+}
+
+export async function listBoxfoxOrders() {
+    return authedBoxfoxRequest<{ list?: Array<Record<string, unknown>> }>("/order_list", {
+        method: "GET",
+    });
+}
