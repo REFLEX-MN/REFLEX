@@ -1653,23 +1653,39 @@ describe("admin list routes", () => {
         expect(list.json()).toContainEqual(expect.objectContaining({ id: "product_new" }));
     });
 
-    it("uses the fresh full list for detail but falls back after expiry or a miss", async () => {
+    it.each(["archive", "delete"])("checks product visibility after a remote %s despite a warm list", async (action) => {
         const path = "/v1/catalog/products";
         const list = await app.inject({ method: "GET", url: path + "?limit=500" });
-        expect(list.statusCode).toBe(200);
-        const original = docs.get("products/product_new")!;
-        setStoredDoc("products", "product_new", { ...original, name: "Updated elsewhere" });
-        setStoredDoc("products", "late", { ...original, id: "late", name: "Late addition" });
-        const detail = (id: string) => app.inject({ method: "GET", url: path + "/" + id });
-        expect((await detail("product_new")).json().name).toBe("New Product");
-        expect((await detail("late")).json().name).toBe("Late addition");
-        expect((await detail("product_archived")).statusCode).toBe(404);
-        const later = Date.now() + 5 * 60_000;
-        const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+        expect(list.json()).toContainEqual(expect.objectContaining({ id: "product_new" }));
+        if (action === "archive") {
+            mergeStoredDoc("products", "product_new", { status: "archived" });
+        } else {
+            docs.delete("products/product_new");
+        }
+        const detail = await app.inject({ method: "GET", url: path + "/product_new" });
+        expect(detail.statusCode).toBe(404);
+    });
+
+    it("shares warmed home data across hosts while building host-specific thumbnails", async () => {
+        mergeStoredDoc("products", "product_new", {
+            images: [{
+                url: "https://firebasestorage.googleapis.com/v0/b/test-bucket/o/products%2Fitem.jpg?alt=media&token=example",
+                thumbnailUrl: null,
+                isVideo: false,
+                sortOrder: 0,
+            }],
+        });
+        const url = "/v1/catalog/home";
+        const warm = await app.inject({ method: "GET", url, headers: { host: "warm.example.org", "x-reflex-warm": "1" } });
+        expect(warm.body).toContain("http://warm.example.org/v1/media/thumbnail?");
+        const reads = vi.spyOn(docs, "get");
         try {
-            expect((await detail("product_new")).json().name).toBe("Updated elsewhere");
+            const shop = await app.inject({ method: "GET", url, headers: { host: "shop.example.org" } });
+            expect(shop.body).toContain("http://shop.example.org/v1/media/thumbnail?");
+            expect(shop.body).not.toContain("warm.example.org");
+            expect(reads).not.toHaveBeenCalledWith("appSettings/catalogHomeSnapshot");
         } finally {
-            clock.mockRestore();
+            reads.mockRestore();
         }
     });
 

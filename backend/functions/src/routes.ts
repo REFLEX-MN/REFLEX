@@ -1004,14 +1004,6 @@ async function listPublicCatalogCampaigns() {
 }
 
 async function getPublicCatalogProduct(productId: string) {
-    // Reuse only an already loaded public list. A missing product might be
-    // outside the list limit, so the document lookup is still authoritative.
-    const list = catalogCache.get(`__all__:${PUBLIC_CATALOG_MAX_LIMIT}`);
-    if (list && list.expiresAt > Date.now() && !catalogProductDetailCache.has(productId)) {
-        const product = list.value?.find((item) => item.id === productId);
-        if (product) return product;
-    }
-
     return cachedAsync(
         catalogProductDetailCache,
         productId,
@@ -5291,10 +5283,10 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
         reply.header("Cache-Control", "public, max-age=60, s-maxage=300");
 
         const thumbnailBaseUrl = resolveExternalBaseUrl(request, "/v1/catalog/home");
-        const cacheKey = `__home__:${thumbnailBaseUrl || "__no_base__"}`;
+        // Only the serialized response contains host-specific thumbnail links.
         const payload = await cachedAsync(
             homePayloadCache,
-            cacheKey,
+            "__home__",
             homePayloadFromSnapshotOrBuild,
             "catalog.home.stale_refresh_failed",
             {

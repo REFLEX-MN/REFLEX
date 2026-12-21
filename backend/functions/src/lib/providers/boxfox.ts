@@ -49,11 +49,12 @@ async function requestBoxfoxToken(): Promise<string> {
     const body: unknown = await response.json();
     // Boxfox can reject a login with HTTP 200. The guide spells хэрэглэгчийн with an extra э.
     const result = body && typeof body === "object" ? body : null;
-    const error = typeof body === "string" ? body : result && "error" in result ? result.error : undefined;
-    if (typeof error === "string" && /^Хэрэгэ?лэгчийн нэр, нууц үг буруу байна\.?$/iu.test(error.trim())) {
+    const rawError = typeof body === "string" ? body : result && "error" in result ? result.error : undefined;
+    const error = typeof rawError === "string" ? rawError.trim() : rawError;
+    if (typeof error === "string" && /^Хэрэгэ?лэгчийн нэр, нууц үг буруу байна\.?$/iu.test(error)) {
         conflict("boxfox_auth_failed", "Boxfox rejected the configured credentials");
     }
-    if (typeof error === "string" && error.trim()) {
+    if (typeof error === "string" && error) {
         conflict("boxfox_auth_failed", "Boxfox rejected the login request");
     }
     const token = result && !error && "token" in result ? result.token : undefined;

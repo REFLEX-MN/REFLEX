@@ -208,6 +208,18 @@ describe("Boxfox login responses", () => {
         vi.unstubAllGlobals();
     });
 
+    it("uses a valid token when the login error contains only whitespace", async () => {
+        vi.resetModules();
+        const fetchMock = vi.fn<typeof fetch>()
+            .mockResolvedValueOnce(Response.json({ error: "  \t ", token: "valid-token" }))
+            .mockResolvedValueOnce(Response.json({ list: [] }));
+        vi.stubGlobal("fetch", fetchMock);
+        const { listBoxfoxOrders } = await import("../src/lib/providers/boxfox");
+
+        await expect(listBoxfoxOrders()).resolves.toEqual({ list: [] });
+        expect(fetchMock.mock.calls[1][1]?.headers).toMatchObject({ token: "valid-token" });
+    });
+
     it.each([
         { body: "Хэрэгэлэгчийн нэр, нууц үг буруу байна.", code: "boxfox_auth_failed" },
         { body: { error: "Хэрэгэлэгчийн нэр, нууц үг буруу байна." }, code: "boxfox_auth_failed" },
