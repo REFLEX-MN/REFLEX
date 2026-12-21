@@ -46,15 +46,26 @@ async function requestBoxfoxToken(): Promise<string> {
         conflict("boxfox_auth_failed", `Boxfox auth failed with status ${response.status}`);
     }
 
-    const body = await response.json() as { token?: string };
-    if (!body.token) {
+    const body: unknown = await response.json();
+    // Boxfox can reject a login with HTTP 200. The guide spells хэрэглэгчийн with an extra э.
+    const result = body && typeof body === "object" ? body : null;
+    const rawError = typeof body === "string" ? body : result && "error" in result ? result.error : undefined;
+    const error = typeof rawError === "string" ? rawError.trim() : rawError;
+    if (typeof error === "string" && /^Хэрэгэ?лэгчийн нэр, нууц үг буруу байна\.?$/iu.test(error)) {
+        conflict("boxfox_auth_failed", "Boxfox rejected the configured credentials");
+    }
+    if (typeof error === "string" && error) {
+        conflict("boxfox_auth_failed", "Boxfox rejected the login request");
+    }
+    const token = result && !error && "token" in result ? result.token : undefined;
+    if (typeof token !== "string" || !token.trim()) {
         badRequest("boxfox_auth_invalid", "Boxfox auth response is invalid");
     }
     tokenCache = {
-        token: body.token,
+        token,
         expiresAt: Date.now() + (55 * 60_000),
     };
-    return body.token;
+    return token;
 }
 
 async function authedBoxfoxRequest<T>(path: string, init: RequestInit): Promise<T> {

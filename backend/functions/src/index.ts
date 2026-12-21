@@ -51,10 +51,8 @@ export const api = onRequest({
     memory: "1GiB",
     timeoutSeconds: 60,
     concurrency: 40,
-    // No always-on instance: it was the biggest line on the bill ($14.46 of
-    // $33.50 in Oct 2026). The every-minute `warmCatalogProducts` ping keeps
-    // an instance warm instead, so home / shop screens still skip the 3-5s
-    // cold start. Set explicitly so a deploy resets the old value of 1.
+    // The scheduled catalog requests reduce cold starts, but Cloud Run
+    // can still replace or scale out the instance.
     minInstances: 0,
     maxInstances: 10,
 }, async (request, response) => {
@@ -95,12 +93,16 @@ export const api = onRequest({
     response.send(body);
 });
 
+// These jobs mostly wait on providers and Firestore. Fractional CPU needs
+// concurrency one. The API, image renderer and home builder keep a full CPU.
+const scheduledIo = { region: REGION, cpu: 0.25, concurrency: 1 } as const;
+
 // Backup for missed QPay webhooks: the webhook and the app's own status
 // polling (which asks QPay) mark most payments. Every 5 minutes (was 1) to
 // cut its CPU bill.
 export const reconcileQPayPayments = onSchedule(
     {
-        region: REGION,
+        ...scheduledIo,
         schedule: "every 5 minutes",
         timeZone: "Asia/Ulaanbaatar",
         secrets,
@@ -112,7 +114,7 @@ export const reconcileQPayPayments = onSchedule(
 
 export const syncBoxfoxGeoMetadata = onSchedule(
     {
-        region: REGION,
+        ...scheduledIo,
         schedule: "every day 03:00",
         timeZone: "Asia/Ulaanbaatar",
         secrets,
@@ -124,7 +126,7 @@ export const syncBoxfoxGeoMetadata = onSchedule(
 
 export const syncBoxfoxStatuses = onSchedule(
     {
-        region: REGION,
+        ...scheduledIo,
         schedule: "every 10 minutes",
         timeZone: "Asia/Ulaanbaatar",
         secrets,
@@ -138,7 +140,7 @@ export const syncBoxfoxStatuses = onSchedule(
 // longer before its retry, which saves most of this job's CPU bill.
 export const retryBoxfoxDeliveries = onSchedule(
     {
-        region: REGION,
+        ...scheduledIo,
         schedule: "every 5 minutes",
         timeZone: "Asia/Ulaanbaatar",
         secrets,
@@ -158,10 +160,17 @@ export const warmCatalogHome = onSchedule(
         secrets,
     },
     async () => {
-        await withJobLease("warm_catalog_home", 4 * 60_000, async () => {
+        const result = await withJobLease("warm_catalog_home", 4 * 60_000, async () => {
             await endExpiredSales().catch((error) => logger.error("catalog.sale_end.failed", { error }));
             await refreshCatalogHomeSnapshot();
         });
+        // The scheduled function and API have separate in-memory caches.
+        if (!result.skipped) {
+            await Promise.all([
+                warmCatalogRoute("/v1/catalog/home", "home"),
+                warmCatalogRoute("/v1/catalog/categories", "categories"),
+            ]);
+        }
     },
 );
 
@@ -189,26 +198,24 @@ export const syncSalesSheetNightly = onSchedule(
 
 export const warmCatalogProducts = onSchedule(
     {
-        region: REGION,
-        schedule: "every 1 minutes",
+        ...scheduledIo,
+        schedule: "every 5 minutes",
         timeZone: "Asia/Ulaanbaatar",
     },
-    async () => {
-        const url = `https://${REGION}-${projectId()}.cloudfunctions.net/api${CATALOG_WARM_PRODUCTS_PATH}`;
-        const response = await fetch(url, {
-            headers: {
-                "User-Agent": "reflex-catalog-products-warmer",
-                [CATALOG_WARM_HEADER]: "1",
-            },
-        });
-        if (!response.ok) {
-            logger.warn("catalog.products.warm_failed", {
-                status: response.status,
-            });
-        }
-        await response.arrayBuffer();
-    },
+    async () => warmCatalogRoute(CATALOG_WARM_PRODUCTS_PATH, "products"),
 );
+
+async function warmCatalogRoute(path: string, name: string) {
+    const response = await fetch(`https://${REGION}-${projectId()}.cloudfunctions.net/api${path}`, {
+        headers: {
+            "User-Agent": `reflex-catalog-${name}-warmer`,
+            [CATALOG_WARM_HEADER]: "1",
+        },
+        signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) logger.warn(`catalog.${name}.warm_failed`, { status: response.status });
+    await response.arrayBuffer();
+}
 
 // Photo CDN origin. Firebase Hosting rewrites /img/** here and keeps each
 // response at the edge for a year, so this runs about once per photo size per
