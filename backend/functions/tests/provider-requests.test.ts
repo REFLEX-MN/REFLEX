@@ -203,6 +203,40 @@ describe.each(providers)("$name provider requests", (definition) => {
     });
 });
 
+describe("Boxfox login responses", () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it.each([
+        { body: "Хэрэгэлэгчийн нэр, нууц үг буруу байна.", code: "boxfox_auth_failed" },
+        { body: { error: "Хэрэгэлэгчийн нэр, нууц үг буруу байна." }, code: "boxfox_auth_failed" },
+        { body: { error: "Хэрэглэгчийн нэр, нууц үг буруу байна" }, code: "boxfox_auth_failed" },
+        { body: { error: "unexpected provider details", token: "ignore-this" }, code: "boxfox_auth_failed", generic: true },
+        { body: { token: "   " }, code: "boxfox_auth_invalid" },
+        { body: { token: { value: "unexpected" } }, code: "boxfox_auth_invalid" },
+        { body: null, code: "boxfox_auth_invalid" },
+    ])("rejects login case %# without listing orders or poisoning the next login", async ({ body, code, generic }) => {
+        vi.resetModules();
+        const fetchMock = vi.fn<typeof fetch>()
+            .mockResolvedValueOnce(Response.json(body))
+            .mockResolvedValueOnce(Response.json({ error: null, token: "valid-token" }))
+            .mockResolvedValueOnce(Response.json({ list: [] }));
+        vi.stubGlobal("fetch", fetchMock);
+        const { listBoxfoxOrders } = await import("../src/lib/providers/boxfox");
+
+        await expect(listBoxfoxOrders()).rejects.toMatchObject({
+            code,
+            message: generic ? "Boxfox rejected the login request" : code === "boxfox_auth_failed"
+                ? "Boxfox rejected the configured credentials"
+                : "Boxfox auth response is invalid",
+        });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        await expect(listBoxfoxOrders()).resolves.toEqual({ list: [] });
+        expect(fetchMock.mock.calls[2][1]?.headers).toMatchObject({ token: "valid-token" });
+    });
+});
+
 describe("Boxfox unauthenticated geo deadline", () => {
     afterEach(() => {
         vi.restoreAllMocks();

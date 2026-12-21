@@ -1624,6 +1624,55 @@ describe("admin list routes", () => {
         expect(docs.has("products/product_new")).toBe(false);
     });
 
+    it("stops showing expired sale prices while the full catalog is cached", async () => {
+        const now = Date.now();
+        const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+        try {
+            mergeStoredDoc("products", "product_new", { salePrice: 1000, saleEndsAt: new Date(now + 10000).toISOString() });
+            const load = async () => {
+                const response = await app.inject({ method: "GET", url: "/v1/catalog/products?limit=500" });
+                return response.json().find((product: { id: string }) => product.id === "product_new");
+            };
+            expect(await load()).toMatchObject({ salePrice: 1000 });
+            clock.mockReturnValue(now + 11000);
+            expect(await load()).toMatchObject({ salePrice: null, saleEndsAt: null });
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    it("preserves the independent legacy queries when the combined page fills up", async () => {
+        const original = docs.get("products/product_new")!;
+        for (let i = 0; i < 500; i++) {
+            const id = "old_" + i;
+            setStoredDoc("products", id, { ...original, id, sortOrder: i, status: "archived", active: true });
+        }
+        setStoredDoc("products", "product_new", { ...original, sortOrder: 501, active: false, isActive: false });
+        const list = await app.inject({ method: "GET", url: "/v1/catalog/products?limit=500" });
+        expect(list.statusCode).toBe(200);
+        expect(list.json()).toContainEqual(expect.objectContaining({ id: "product_new" }));
+    });
+
+    it("uses the fresh full list for detail but falls back after expiry or a miss", async () => {
+        const path = "/v1/catalog/products";
+        const list = await app.inject({ method: "GET", url: path + "?limit=500" });
+        expect(list.statusCode).toBe(200);
+        const original = docs.get("products/product_new")!;
+        setStoredDoc("products", "product_new", { ...original, name: "Updated elsewhere" });
+        setStoredDoc("products", "late", { ...original, id: "late", name: "Late addition" });
+        const detail = (id: string) => app.inject({ method: "GET", url: path + "/" + id });
+        expect((await detail("product_new")).json().name).toBe("New Product");
+        expect((await detail("late")).json().name).toBe("Late addition");
+        expect((await detail("product_archived")).statusCode).toBe(404);
+        const later = Date.now() + 5 * 60_000;
+        const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+        try {
+            expect((await detail("product_new")).json().name).toBe("Updated elsewhere");
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it("invalidates public catalog cache after admin product updates", async () => {
         const firstResponse = await app.inject({
             method: "GET",
@@ -2093,6 +2142,13 @@ describe("admin list routes", () => {
             url: "https://firebasestorage.googleapis.com/v0/b/test-bucket/o/products%2Fdirect-image.jpg?alt=media&token=direct-token",
             thumbnailUrl: "http://localhost:80/v1/media/thumbnail?objectPath=products%2Fdirect-image.jpg",
         });
+        const anotherHost = await app.inject({
+            method: "GET",
+            url: "/v1/catalog/products?limit=500",
+            headers: { host: "shop.example.org" },
+        });
+        expect(anotherHost.body).toContain("http://shop.example.org/v1/media/thumbnail?");
+        expect(anotherHost.body).not.toContain("http://localhost:80/");
         expect(storageMetadataReads).toBe(0);
     });
 
@@ -2162,7 +2218,7 @@ describe("admin list routes", () => {
         ]);
     });
 
-    it("uses three indexed catalog queries (one per active-flag field) and dedupes results", async () => {
+    it("uses one indexed query for all three active flags and dedupes results", async () => {
         setStoredDoc("products", "product_is_active_only", {
             id: "product_is_active_only",
             name: "IsActive Product",
@@ -2193,17 +2249,13 @@ describe("admin list routes", () => {
             "product_is_active_only",
         ]);
 
-        // The endpoint runs three indexed queries (one per active-flag field)
-        // in parallel — each uses an existing composite index `(field, sortOrder, …)`.
-        // This is faster than an OR filter (which Firestore can't combine with
-        // orderBy) and faster than a full collection scan.
         const productReads = queryReads.filter((read) => read.collection === "products");
-        expect(productReads).toHaveLength(3);
-        expect(productReads.map((read) => read.filters)).toEqual([
-            [{ type: "field", field: "status", value: "active" }],
-            [{ type: "field", field: "active", value: true }],
-            [{ type: "field", field: "isActive", value: true }],
-        ]);
+        expect(productReads).toHaveLength(1);
+        expect(productReads[0].filters).toEqual([{ type: "or", filters: [
+            { type: "field", field: "status", value: "active" },
+            { type: "field", field: "active", value: true },
+            { type: "field", field: "isActive", value: true },
+        ] }]);
         for (const read of productReads) {
             expect(read.orderBy).toEqual({ field: "sortOrder", direction: "asc" });
             expect(read.limit).toBe(500);
@@ -2228,7 +2280,7 @@ describe("admin list routes", () => {
             "product_new",
         ]);
         const productReads = queryReads.filter((read) => read.collection === "products");
-        expect(productReads).toHaveLength(3);
+        expect(productReads).toHaveLength(1);
         expect(productReads.every((read) => read.filters.length > 0)).toBe(true);
     });
 

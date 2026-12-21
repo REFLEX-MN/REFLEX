@@ -61,9 +61,9 @@ import {
     SalesSheetSyncResultSchema,
 } from "@reflex/contracts";
 import type { Campaign, Category, HomeSectionSettings, HomeSettings, Order, Product } from "@reflex/contracts";
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldValue, Filter } from "firebase-admin/firestore";
 import * as logger from "firebase-functions/logger";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
     ADMIN_IOS_APP_ID,
@@ -574,13 +574,8 @@ async function mapWithConcurrency<T, R>(
 
 const CATALOG_IMAGE_REWRITE_CONCURRENCY = 6;
 
-// Per-instance memos for the public catalog endpoints. Cloud Run keeps an
-// instance alive for several minutes, so requests hitting a warm instance
-// return in <50ms instead of re-querying Firestore + re-running Zod
-// validation across all 300+ products. The list/detail/category/campaign
-// caches use the cachedAsync defaults (60s TTL, 10min stale); TTLs are short
-// so admin edits show up quickly — the admin mutation routes also invalidate
-// everything via `invalidateCatalogCache()`.
+// The scheduled full list uses a longer TTL. Admin mutations invalidate
+// all these caches on the instance handling the write.
 const HOME_PAYLOAD_CACHE_TTL_MS = 60_000;
 // In-memory stale window stays short so a warm instance that missed an
 // invalidation can't serve hours-old home data. Long-tail cold starts are
@@ -967,17 +962,18 @@ async function listPublicCatalogProducts(
         PUBLIC_CATALOG_MAX_LIMIT,
     );
     const normalizedCategoryId = canonicalCatalogCategoryId(categoryId) || undefined;
-    const cacheKey = `${normalizedCategoryId ?? "__all__"}:${normalizedLimit}`;
+    const cacheKey = normalizedCategoryId ? `category:${normalizedCategoryId}:${normalizedLimit}` : `__all__:${normalizedLimit}`;
+    const fullList = !normalizedCategoryId && normalizedLimit === PUBLIC_CATALOG_MAX_LIMIT;
     return cachedAsync(
         catalogCache,
         cacheKey,
         () => listPublicCatalogProductsUncached(normalizedCategoryId, normalizedLimit),
         "catalog.products.stale_refresh_failed",
-        { ttlMs: CATALOG_PRODUCTS_FRESH_MS, waitForRefresh },
+        { ttlMs: fullList ? CATALOG_PRODUCTS_FRESH_MS : undefined, waitForRefresh },
     );
 }
 
-async function listPublicCatalogCategories() {
+async function listPublicCatalogCategories(waitForRefresh = false) {
     return cachedAsync(
         catalogCategoryCache,
         "__categories__",
@@ -986,6 +982,7 @@ async function listPublicCatalogCategories() {
             return normalizeCatalogCategories(snapshot.docs.map((doc) => mapCategory(doc.id, doc.data() || {})));
         },
         "catalog.categories.stale_refresh_failed",
+        { waitForRefresh },
     );
 }
 
@@ -1007,6 +1004,14 @@ async function listPublicCatalogCampaigns() {
 }
 
 async function getPublicCatalogProduct(productId: string) {
+    // Reuse only an already loaded public list. A missing product might be
+    // outside the list limit, so the document lookup is still authoritative.
+    const list = catalogCache.get(`__all__:${PUBLIC_CATALOG_MAX_LIMIT}`);
+    if (list && list.expiresAt > Date.now() && !catalogProductDetailCache.has(productId)) {
+        const product = list.value?.find((item) => item.id === productId);
+        if (product) return product;
+    }
+
     return cachedAsync(
         catalogProductDetailCache,
         productId,
@@ -1211,16 +1216,8 @@ async function listPublicCatalogProductsUncached(categoryId?: string, limit?: nu
         }
     };
 
-    // Run three indexed queries in parallel (one per active-flag field).
-    // Each uses its own composite index `(<field>, sortOrder, createdAt)` and
-    // (<field>, categoryId, sortOrder, createdAt). Dedupe results by doc id.
-    // This is dramatically faster than a full collection scan and still picks
-    // up legacy docs that only have `active`/`isActive` set.
-    // Each of these queries needs a slim composite index — see
-    // infra/firestore.indexes.json (e.g. `(status, sortOrder, __name__)`).
-    // We deliberately do NOT chain `.orderBy("createdAt")` here because
-    // legacy product docs may be missing the field, and Firestore would
-    // silently drop them from any `orderBy("createdAt")` result.
+    // Legacy products can have any combination of these three active flags.
+    // Retain the per-flag limits for short lists and categories.
     const buildIndexedQuery = (
         statusField: "status" | "active" | "isActive",
         statusValue: string | boolean,
@@ -1244,41 +1241,61 @@ async function listPublicCatalogProductsUncached(categoryId?: string, limit?: nu
             { field: "active", value: true },
             { field: "isActive", value: true },
         ];
-        const queries: Array<{ field: string; rawCategoryId?: string; promise: Promise<FirebaseFirestore.QuerySnapshot> }> =
-            statusFilters.flatMap(({ field, value }) => categoryFilterIds.map((rawCategoryId) => ({
-                field,
-                rawCategoryId,
-                promise: buildIndexedQuery(field, value, rawCategoryId).get(),
-            })));
-
-        const results = await Promise.allSettled(queries.map((q) => q.promise));
-        const tQueryDone = Date.now();
-        const merged = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
-        let anySucceeded = false;
-
-        results.forEach((res, idx) => {
-            if (res.status === "fulfilled") {
-                anySucceeded = true;
-                for (const doc of res.value.docs) {
-                    if (!merged.has(doc.id)) {
-                        merged.set(doc.id, doc);
-                    }
+        async function loadCandidates() {
+            // One OR query bills a product only once even if all flags match.
+            // A full page may have cut off one of the legacy result sets.
+            if (!categoryId && queryLimit === PUBLIC_CATALOG_MAX_LIMIT) {
+                try {
+                    const page = await db.collection(COLLECTIONS.products)
+                        .where(Filter.or(...statusFilters.map(({ field, value }) => Filter.where(field, "==", value))))
+                        .orderBy("sortOrder", "asc")
+                        .limit(queryLimit)
+                        .get();
+                    if (page.docs.length < queryLimit) return page.docs;
+                } catch (error) {
+                    logger.warn("catalog.products.combined_query_failed", {
+                        error: error instanceof Error ? error.message : String(error),
+                    });
                 }
-            } else {
-                logger.warn("catalog.products.indexed_query_failed", {
-                    field: queries[idx].field,
-                    categoryId: categoryId ?? null,
-                    rawCategoryId: queries[idx].rawCategoryId ?? null,
-                    error: res.reason instanceof Error ? res.reason.message : String(res.reason),
-                });
             }
-        });
+            const queries: Array<{ field: string; rawCategoryId?: string; promise: Promise<FirebaseFirestore.QuerySnapshot> }> =
+                statusFilters.flatMap(({ field, value }) => categoryFilterIds.map((rawCategoryId) => ({
+                    field,
+                    rawCategoryId,
+                    promise: buildIndexedQuery(field, value, rawCategoryId).get(),
+                })));
 
-        if (!anySucceeded) {
-            throw new Error("all indexed catalog queries failed");
+            const results = await Promise.allSettled(queries.map((q) => q.promise));
+            const merged = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
+            let anySucceeded = false;
+
+            results.forEach((res, idx) => {
+                if (res.status === "fulfilled") {
+                    anySucceeded = true;
+                    for (const doc of res.value.docs) {
+                        if (!merged.has(doc.id)) {
+                            merged.set(doc.id, doc);
+                        }
+                    }
+                } else {
+                    logger.warn("catalog.products.indexed_query_failed", {
+                        field: queries[idx].field,
+                        categoryId: categoryId ?? null,
+                        rawCategoryId: queries[idx].rawCategoryId ?? null,
+                        error: res.reason instanceof Error ? res.reason.message : String(res.reason),
+                    });
+                }
+            });
+
+            if (!anySucceeded) {
+                throw new Error("all indexed catalog queries failed");
+            }
+
+            return [...merged.values()];
         }
 
-        const docs = [...merged.values()];
+        const docs = await loadCandidates();
+        const tQueryDone = Date.now();
         const tMapStart = Date.now();
         const rawProducts = docs
             .map(mapPublicCatalogProduct)
@@ -2335,6 +2352,10 @@ function homeCoversWithCdnImageUrls(payload: CatalogHomePayload): CatalogHomePay
  * Per request: products whose sale time passed lose their sale price and
  * leave the sale rail and "sale" sections (dropped when empty).
  */
+function hasSaleTimer(product: CatalogProduct) {
+    return product.saleEndsAt != null;
+}
+
 function homePayloadWithLiveSales(payload: CatalogHomePayload): CatalogHomePayload {
     const live = (products: CatalogProduct[]) => products.map(withLiveSale);
     return {
@@ -4784,7 +4805,22 @@ async function confirmOrderRefund(orderId: string, requestedStatus: Order["statu
     return { ...result, order: mapOrder(updated.id, updated.data() || {}) };
 }
 
+// Memoize one public response per route. The source object changes on a
+// reload, and the base URL controls which thumbnail links are safe to reuse.
+// reply.serialize runs the route's normal response validation on each miss.
+function publicCatalogJson() {
+    let last: { source: object; baseUrl: string; body: ReturnType<FastifyReply["serialize"]> } | undefined;
+    return (reply: FastifyReply, source: object, baseUrl: string, build: () => unknown) => {
+        if (last?.source !== source || last.baseUrl !== baseUrl) {
+            last = { source, baseUrl, body: reply.serialize(build()) };
+        }
+        return reply.type("application/json; charset=utf-8").send(last.body);
+    };
+}
+
 export async function registerRoutes(app: FastifyInstance, options: { skipBootstrapping?: boolean } = {}) {
+    const sendCatalog = publicCatalogJson();
+    const sendHome = publicCatalogJson();
     if (!options.skipBootstrapping) {
         await ensureDefaultHomeSettings();
         await ensureDefaultMobileSettings();
@@ -5264,13 +5300,19 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
             {
                 ttlMs: HOME_PAYLOAD_CACHE_TTL_MS,
                 staleMs: HOME_PAYLOAD_CACHE_STALE_MS,
+                waitForRefresh: request.headers[CATALOG_WARM_HEADER] === "1",
             },
         );
-        return homePayloadWithThumbnailProxyUrls(homePayloadWithLiveSales({
+        const build = () => homePayloadWithThumbnailProxyUrls(homePayloadWithLiveSales({
             ...payload,
             takeover: publicHomeTakeover(payload.takeover),
             live: publicHomeLive(payload.live),
         }), thumbnailBaseUrl);
+        // A takeover or sale can expire while the source is still cached.
+        if (payload.takeover?.endsAt || payload.featuredProducts.some(hasSaleTimer)
+            || payload.newArrivals.some(hasSaleTimer) || payload.saleProducts.some(hasSaleTimer)
+            || payload.homeSections.some((section) => section.products.some(hasSaleTimer))) return build();
+        return sendHome(reply, payload, thumbnailBaseUrl, build);
     });
 
     app.get("/v1/catalog/products", {
@@ -5288,14 +5330,14 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
         reply.header("Cache-Control", "public, max-age=60, s-maxage=300");
         const query = request.query as { categoryId?: string; limit?: number };
         const thumbnailBaseUrl = resolveExternalBaseUrl(request, "/v1/catalog/products");
-        const products = productsWithThumbnailProxyUrls(
-            await listPublicCatalogProducts(query.categoryId, publicCatalogClientLimit(query.limit), {
-                waitForRefresh: request.headers[CATALOG_WARM_HEADER] === "1",
-            }),
-            thumbnailBaseUrl,
-        );
-        // The cached list can outlive a sale's end time.
-        return query.categoryId === "sale" ? products.filter(isProductOnSale) : products;
+        const limit = publicCatalogClientLimit(query.limit);
+        const products = await listPublicCatalogProducts(query.categoryId, limit, {
+            waitForRefresh: request.headers[CATALOG_WARM_HEADER] === "1",
+        });
+        const build = () => productsWithThumbnailProxyUrls(products, thumbnailBaseUrl);
+        if (query.categoryId === "sale") return build().filter(isProductOnSale);
+        if (query.categoryId || limit !== PUBLIC_CATALOG_MAX_LIMIT || products.some(hasSaleTimer)) return build();
+        return sendCatalog(reply, products, thumbnailBaseUrl, build);
     });
 
     app.get("/v1/catalog/products/:productId", {
@@ -5334,9 +5376,9 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 200: z.array(CategorySchema),
             },
         },
-    }, async (_request, reply) => {
+    }, async (request, reply) => {
         reply.header("Cache-Control", "public, max-age=300, s-maxage=600");
-        return listPublicCatalogCategories();
+        return listPublicCatalogCategories(request.headers[CATALOG_WARM_HEADER] === "1");
     });
 
     app.get("/v1/catalog/campaigns", {
