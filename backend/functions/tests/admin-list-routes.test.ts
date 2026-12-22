@@ -589,6 +589,20 @@ describe("admin list routes", () => {
         await app.close();
     });
 
+    it("returns only the requested order to staff and admins", async () => {
+        const getOrder = (token: string, id: string) => app.inject({
+            method: "GET",
+            url: `/v1/admin/orders/${id}`,
+            headers: { authorization: `Bearer ${token}` },
+        });
+        const response = await getOrder("staff-token", "order_2");
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toMatchObject({ id: "order_2", userId: "user_2", total: 2000 });
+        expect((await getOrder("admin-token", "order_1")).statusCode).toBe(200);
+        expect((await getOrder("staff-token", "missing")).statusCode).toBe(404);
+        expect((await getOrder("customer-token", "order_2")).statusCode).toBe(403);
+    });
+
     it("returns full admin orders when limit is omitted", async () => {
         const response = await app.inject({
             method: "GET",

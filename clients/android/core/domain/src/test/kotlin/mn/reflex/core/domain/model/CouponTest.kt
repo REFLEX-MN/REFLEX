@@ -79,8 +79,8 @@ class CouponTest {
     }
 
     @Test
-    fun `a failed or missing quote settles as no coupons at full price`() {
-        val key = cartQuoteKey("user", listOf(item), DeliveryOption.DELIVERY, emptyList())
+    fun `a skipped guest quote uses local pricing`() {
+        val key = cartQuoteKey(null, listOf(item), DeliveryOption.DELIVERY, emptyList())
         val state = CartQuoteState().next(key, CartQuote(key, null))
         assertFalse(state.isPending)
         assertEquals(emptyList<String>(), state.couponIds)

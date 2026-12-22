@@ -84,7 +84,7 @@ class PickupCheckoutTest {
                 "buyNowSize" to ProductSize.M.rawValue,
                 "buyNowColor" to "Хар"
             )), cart, products, auth, mockk<FirebaseAuthDataSource>(), qpay, prefs, sessions, analytics, metadata,
-            mockk<mn.reflex.core.domain.repository.CouponRepository>(relaxed = true) { every { coupons } returns kotlinx.coroutines.flow.MutableStateFlow(emptyList()); io.mockk.coEvery { quote(any(), any()) } returns null }
+            mockk<mn.reflex.core.domain.repository.CouponRepository>(relaxed = true) { every { coupons } returns kotlinx.coroutines.flow.MutableStateFlow(emptyList()); io.mockk.coEvery { quote(any(), any()) } returns mn.reflex.core.domain.model.OrderQuote(60_000, 0, total = 60_000) }
         )
         // The route selects pickup while the product is still loading.
         checkout.setDeliveryOption(DeliveryOption.PICKUP)

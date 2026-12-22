@@ -146,7 +146,9 @@ final class CouponTests: XCTestCase {
         XCTAssertNil(Optional(CartQuote(key: "cart-a", quote: quote)).couponIds(for: "cart-b"), "Another cart's quote means pay waits")
         XCTAssertNil(Optional(CartQuote(key: "cart-a", quote: quote)).quote(for: "cart-b"))
         XCTAssertEqual(Optional(CartQuote(key: "cart-a", quote: quote)).couponIds(for: "cart-a"), ["c1"])
-        XCTAssertEqual(Optional(CartQuote(key: "cart-a", quote: nil)).couponIds(for: "cart-a"), [], "Settled without a quote pays with no coupons")
+        XCTAssertNil(Optional(CartQuote(key: "cart-a", quote: nil)).couponIds(for: "cart-a"), "A failed quote must block payment")
+        let fullPrice = OrderQuote(subtotal: 120000, deliveryFee: 0, discount: 0, total: 120000, appliedCoupons: [])
+        XCTAssertEqual(Optional(CartQuote(key: "cart-a", quote: fullPrice)).couponIds(for: "cart-a"), [])
     }
 
     // Review finding 3: signing in while a signed-out refresh is running.

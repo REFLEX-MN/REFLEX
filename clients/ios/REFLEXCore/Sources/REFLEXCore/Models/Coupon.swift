@@ -211,8 +211,7 @@ public enum CouponErrorCode: String, CaseIterable, Sendable {
 
 /// The quote for one exact cart (`key` covers lines, delivery, customer and
 /// claimed coupons). `quote` is nil when the backend gave none: signed out,
-/// no quote route yet, or an error. Then the cart prices locally and checkout
-/// sends no coupons.
+/// no quote route yet, or an error. Only a real quote can authorize checkout.
 public struct CartQuote: Equatable, Sendable {
     public let key: String
     public let quote: OrderQuote?
@@ -229,11 +228,9 @@ public extension Optional where Wrapped == CartQuote {
         self?.key == key ? self?.quote : nil
     }
 
-    /// Coupon ids a checkout of the cart behind `key` may send. nil means that
-    /// cart's quote is still loading, so pay must wait: treating it as "no
-    /// coupons" would bill full price. Empty means it settled with no coupons.
+    /// An empty list requires an actual full-price quote. Missing or failed
+    /// quotes must never silently drop discounts when creating an invoice.
     func couponIds(for key: String) -> [String]? {
-        guard let settled = self, settled.key == key else { return nil }
-        return settled.quote?.couponIds ?? []
+        quote(for: key)?.couponIds
     }
 }

@@ -32,9 +32,11 @@ final class AdminAppState {
         didSet { appearance.store() }
     }
     var pendingOrderNavigation: String?
-    /// Bumped when an order changes outside the Orders list (e.g. the detail
-    /// sheet opened from a push); the list reloads when it changes.
-    private(set) var ordersRevision = 0
+    struct OrderChange: Equatable {
+        let orderId: String
+        let revision = UUID()
+    }
+    private(set) var orderChange: OrderChange?
     var adminPushRegistrationLabel = "Шалгаагүй"
     var adminPushRegistrationDiagnostic = ""
 
@@ -326,8 +328,8 @@ final class AdminAppState {
         toast = nil
     }
 
-    func ordersDidChange() {
-        ordersRevision += 1
+    func orderDidChange(id: String) {
+        orderChange = OrderChange(orderId: id)
     }
 
     func routeToOrderNotification(orderId: String?) {

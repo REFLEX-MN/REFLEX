@@ -90,6 +90,7 @@ import mn.reflex.core.designsystem.component.CategoryPillModel
 import mn.reflex.core.designsystem.component.AdaptiveProductGridCells
 import mn.reflex.core.designsystem.component.ProductCardMinWidth
 import mn.reflex.core.designsystem.component.ProductCard
+import mn.reflex.core.designsystem.component.ReflexAlertDialog
 import mn.reflex.core.designsystem.component.ReflexBottomSheet
 import mn.reflex.core.designsystem.component.ReflexIconAction
 import mn.reflex.core.designsystem.component.ReflexSearchBar
@@ -239,6 +240,18 @@ fun ShopScreen(
                 .fillMaxWidth()
         ) {
             when {
+                uiState.loadFailed -> {
+                    ReflexAlertDialog(
+                        title = "Дэлгүүр",
+                        message = "Барааг ачаалж чадсангүй.",
+                        confirmText = "Дахин оролдох",
+                        onConfirm = viewModel::retryCatalog,
+                        dismissText = "Буцах",
+                        onDismissAction = onBack,
+                        onDismissRequest = onBack
+                    )
+                }
+
                 uiState.isLoading -> {
                     ProductGridSkeleton(
                         rows = SHOP_SKELETON_ROWS,

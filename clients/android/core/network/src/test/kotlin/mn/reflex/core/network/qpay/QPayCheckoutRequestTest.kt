@@ -204,6 +204,27 @@ class QPayCheckoutRequestTest {
     }
 
     @Test
+    fun `cancel requests recheck both newly paid and already cancelled paid orders`() = runTest {
+        mockkStatic("mn.reflex.core.network.firebase.AppCheckTokenKt")
+        try {
+            coEvery { appCheckToken(any()) } returns "test-app-check"
+            for ((code, body) in listOf(
+                409 to """{"code":"order_already_paid"}""",
+                200 to """{"id":"order","subtotal":20000,"deliveryFee":0,"total":20000,"status":"cancelled","paymentStatus":"paid"}"""
+            )) {
+                val client = QPayDataSource(auth(), OkHttpClient.Builder().addInterceptor { chain ->
+                    Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("Test")
+                        .body(body.toResponseBody("application/json".toMediaType())).build()
+                }.build())
+                val failure = runCatching { client.cancelCheckout("order") }.exceptionOrNull()
+                assertTrue(failure is OrderAlreadyPaidException)
+            }
+        } finally {
+            unmockkStatic("mn.reflex.core.network.firebase.AppCheckTokenKt")
+        }
+    }
+
+    @Test
     fun `earlier order and coupon codes map to typed errors`() = runTest {
         mockkStatic("mn.reflex.core.network.firebase.AppCheckTokenKt")
         try {

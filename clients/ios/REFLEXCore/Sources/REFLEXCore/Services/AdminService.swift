@@ -1077,7 +1077,7 @@ public final class AdminService {
             body: BackendRefundRequestMutation(
                 reason: input.reason,
                 notes: input.notes,
-                amount: input.amount.map { Int($0.rounded()) },
+                amount: input.amount,
                 externalReference: input.externalReference
             ),
             requiresAuth: true,
@@ -1242,8 +1242,20 @@ public final class AdminService {
     }
 
     private func fetchOrderDTO(id: String) async throws -> BackendOrderDTO? {
-        let orders = try await fetchOrderDTOs(limit: nil)
-        return orders.first { $0.id == id }
+        do {
+            let order: BackendOrderDTO = try await apiClient.request(
+                "/v1/admin/orders/\(id)",
+                method: .get,
+                body: nil,
+                requiresAuth: true,
+                requiresAppCheck: true,
+                idempotencyKey: nil,
+                queryItems: nil
+            )
+            return order
+        } catch BackendAPIError.server(statusCode: 404, _) {
+            return nil
+        }
     }
 
     private func fetchProductDTOs(limit: Int?) async throws -> [BackendProductDTO] {
@@ -2520,14 +2532,14 @@ public struct AdminRefundRequestInput: Hashable, Sendable {
     public var orderId: String
     public var reason: String
     public var notes: String?
-    public var amount: Double?
+    public var amount: Int
     public var externalReference: String?
 
     public init(
         orderId: String = "",
         reason: String = "",
         notes: String? = nil,
-        amount: Double? = nil,
+        amount: Int,
         externalReference: String? = nil
     ) {
         self.orderId = orderId
@@ -2535,6 +2547,14 @@ public struct AdminRefundRequestInput: Hashable, Sendable {
         self.notes = notes
         self.amount = amount
         self.externalReference = externalReference
+    }
+
+    // Refunds are whole tugriks. Reject ambiguous separators before submission.
+    public static func parseAmount(_ text: String, maximum: Double) -> Int? {
+        let digits = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard digits.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let amount = Int(digits), amount > 0, Double(amount) <= maximum else { return nil }
+        return amount
     }
 }
 
@@ -3229,7 +3249,7 @@ private struct BackendOrderStatusMutation: Encodable, Sendable {
 private struct BackendRefundRequestMutation: Encodable, Sendable {
     let reason: String
     let notes: String?
-    let amount: Int?
+    let amount: Int
     let externalReference: String?
 }
 

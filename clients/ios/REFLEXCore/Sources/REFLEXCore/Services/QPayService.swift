@@ -126,6 +126,7 @@ public final class QPayService: @unchecked Sendable {
                 }
             }
 
+            try checkForCancelledPayment(response, userId: userId)
             if response.paymentStatus == .paid {
                 try attempts.recordPaid(orderId: response.id, userId: userId)
                 return .paid(response.toOrder())
@@ -162,6 +163,30 @@ public final class QPayService: @unchecked Sendable {
         }
     }
 
+    /// A late payment after stock was released goes to refund review. Clear
+    /// the attempt, never the cart, even if the payment was already recorded.
+    @MainActor
+    private func checkForCancelledPayment(_ response: BackendQPayOrderDTO, userId: String) throws {
+        guard response.status == .cancelled, response.paymentStatus == .paid else { return }
+        CheckoutAttemptStore(defaults: checkoutDefaults).completeRefunded(orderId: response.id, userId: userId)
+        currentInvoice = nil
+        throw QPayError.refundPending(orderId: response.id)
+    }
+
+    /// Check an existing payment without ever creating or replacing an
+    /// invoice. This also works if the new cart cannot be priced.
+    @MainActor
+    public func recoverExistingPayment(customerId: String) async throws -> Order? {
+        guard !customerId.isEmpty, userIdProvider() == customerId else { throw QPayError.authenticationFailed }
+        let attempts = CheckoutAttemptStore(defaults: checkoutDefaults)
+        if attempts.paidAttempt(userId: customerId) == nil {
+            guard let orderId = attempts.pendingOrderId(userId: customerId) else { return nil }
+            _ = try await getCheckoutStatus(orderId: orderId, userId: customerId)
+        }
+        guard case .paid(let order) = try await recoverPaidCheckout(userId: customerId) else { return nil }
+        return order
+    }
+
     @MainActor
     private func recoverPaidCheckout(userId: String) async throws -> QPayCheckoutResult? {
         guard userIdProvider() == userId else { throw QPayError.authenticationFailed }
@@ -181,23 +206,15 @@ public final class QPayService: @unchecked Sendable {
     private func settleReplacedOrder(_ orderId: String, userId: String) async throws -> QPayCheckoutResult? {
         let attempts = CheckoutAttemptStore(defaults: checkoutDefaults)
         do {
-            try await cancelCheckout(orderId: orderId)
+            if let paid = try await cancelCheckout(orderId: orderId) {
+                return .paid(paid)
+            }
             return nil
         } catch let BackendAPIError.server(statusCode, response) where statusCode == 409 {
             guard userIdProvider() == userId else { throw QPayError.authenticationFailed }
-            switch response.code {
-            case "order_already_paid":
-                try attempts.recordPaid(orderId: orderId, userId: userId)
-                guard let recovered = try await recoverPaidCheckout(userId: userId) else {
-                    throw QPayError.paymentCheckFailed
-                }
-                return recovered
-            case "qpay_invoice_missing":
-                attempts.complete(orderId: orderId, userId: userId)
-                return nil
-            default:
-                throw QPayError.paymentCheckFailed
-            }
+            guard response.code == "qpay_invoice_missing" else { throw QPayError.paymentCheckFailed }
+            attempts.complete(orderId: orderId, userId: userId)
+            return nil
         } catch let qpayError as QPayError {
             throw qpayError
         } catch {
@@ -250,6 +267,7 @@ public final class QPayService: @unchecked Sendable {
             guard userIdProvider() == userId else { throw QPayError.authenticationFailed }
             guard response.id == orderId else { throw QPayError.invalidResponse }
 
+            try checkForCancelledPayment(response, userId: userId)
             let attempts = CheckoutAttemptStore(defaults: checkoutDefaults)
             if response.paymentStatus == .paid {
                 try attempts.recordPaid(orderId: orderId, userId: userId)
@@ -283,6 +301,7 @@ public final class QPayService: @unchecked Sendable {
         )
         guard userIdProvider() == userId else { throw QPayError.authenticationFailed }
         guard response.id == orderId else { throw QPayError.invalidResponse }
+        try checkForCancelledPayment(response, userId: userId)
         if response.paymentStatus == .refunded {
             CheckoutAttemptStore(defaults: checkoutDefaults).completeRefunded(orderId: orderId, userId: userId)
         }
@@ -295,7 +314,7 @@ public final class QPayService: @unchecked Sendable {
     public func completeCheckout(order: Order, customerId: String, onComplete: (CheckoutCartUpdate) throws -> Void = { _ in }) throws {
         guard userIdProvider() == customerId, !customerId.isEmpty else { throw QPayError.authenticationFailed }
         let attempts = CheckoutAttemptStore(defaults: checkoutDefaults)
-        guard order.paymentStatus == .paid,
+        guard order.status != .cancelled, order.paymentStatus == .paid,
               let paid = attempts.paidAttempt(userId: customerId), paid.orderId == order.id else {
             throw QPayError.paymentCheckFailed
         }
@@ -309,22 +328,37 @@ public final class QPayService: @unchecked Sendable {
         currentInvoice = nil
     }
 
-    public func cancelCheckout(orderId: String) async throws {
+    /// Cancellation can race payment in the bank app. Keep the paid attempt
+    /// until the caller has reconciled its cart, just as in normal polling.
+    @MainActor
+    @discardableResult
+    public func cancelCheckout(orderId: String) async throws -> Order? {
         guard let userId = userIdProvider(), !userId.isEmpty else { throw QPayError.authenticationFailed }
-        let _: BackendQPayOrderDTO = try await apiClient.request(
-            "/v1/orders/\(orderId)/cancel",
-            method: .post,
-            body: Optional<String>.none,
-            requiresAuth: true,
-            requiresAppCheck: true,
-            idempotencyKey: UUID().uuidString,
-            queryItems: nil
-        )
-        try await MainActor.run {
+        let attempts = CheckoutAttemptStore(defaults: checkoutDefaults)
+        do {
+            let response: BackendQPayOrderDTO = try await apiClient.request(
+                "/v1/orders/\(orderId)/cancel",
+                method: .post,
+                body: Optional<String>.none,
+                requiresAuth: true,
+                requiresAppCheck: true,
+                idempotencyKey: UUID().uuidString,
+                queryItems: nil
+            )
             guard userIdProvider() == userId else { throw QPayError.authenticationFailed }
-            CheckoutAttemptStore(defaults: checkoutDefaults).complete(orderId: orderId, userId: userId)
-            currentInvoice = nil
+            guard response.id == orderId else { throw QPayError.invalidResponse }
+            try checkForCancelledPayment(response, userId: userId)
+        } catch BackendAPIError.server(409, let response) where response.code == "order_already_paid" {
+            guard userIdProvider() == userId else { throw QPayError.authenticationFailed }
+            try attempts.recordPaid(orderId: orderId, userId: userId)
+            guard case .paid(let order) = try await recoverPaidCheckout(userId: userId), order.id == orderId else {
+                throw QPayError.paymentCheckFailed
+            }
+            return order
         }
+        attempts.complete(orderId: orderId, userId: userId)
+        currentInvoice = nil
+        return nil
     }
 
     public func pollCheckoutStatus(orderId: String, expiresAt: Date? = nil) -> AsyncStream<Result<QPayCheckoutStatus, QPayError>> {
@@ -340,36 +374,41 @@ public final class QPayService: @unchecked Sendable {
                         continuation.finish()
                         return
                     }
-                    if Date() >= deadline {
-                        continuation.yield(.failure(.paymentTimeout))
-                        continuation.finish()
-                        return
-                    }
+                    // The device clock only schedules a last check. Only the
+                    // server can declare the invoice expired.
+                    let finalCheck = Date() >= deadline
 
                     do {
                         let status = try await getCheckoutStatus(orderId: orderId)
                         guard !Task.isCancelled else { break }
-                        continuation.yield(.success(status))
-                        if status.isPaid ||
+                        let terminal = status.isPaid ||
                             status.status == OrderStatus.cancelled.rawValue ||
                             status.paymentStatus == PaymentStatus.failed.rawValue ||
                             status.paymentStatus == PaymentStatus.expired.rawValue ||
-                            status.paymentStatus == PaymentStatus.refunded.rawValue {
-                            continuation.finish()
-                            return
+                            status.paymentStatus == PaymentStatus.refunded.rawValue
+                        if finalCheck && !terminal {
+                            continuation.yield(.failure(.paymentCheckFailed))
+                        } else {
+                            continuation.yield(.success(status))
                         }
+                        if terminal { break }
                     } catch let error as QPayError {
                         guard !Task.isCancelled else { break }
                         continuation.yield(.failure(error))
-                        if case .authenticationFailed = error {
+                        switch error {
+                        case .authenticationFailed, .refundPending:
                             continuation.finish()
                             return
+                        default: break
                         }
                     } catch {
                         continuation.yield(.failure(.networkError(error)))
                     }
 
-                    try? await Task.sleep(nanoseconds: pollInterval)
+                    if finalCheck { break }
+                    let remaining = max(0, deadline.timeIntervalSinceNow)
+                    let delay = min(remaining, Double(pollInterval) / 1_000_000_000)
+                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                     pollInterval = Self.nextPollInterval(pollInterval)
                 }
 
@@ -489,6 +528,7 @@ public enum QPayError: LocalizedError {
     case invoiceCreationFailed(String?)
     case paymentCheckFailed
     case paymentTimeout
+    case refundPending(orderId: String)
     case invalidResponse
     case invalidRequest
     case serviceUnavailable
@@ -510,6 +550,8 @@ public enum QPayError: LocalizedError {
             return message ?? "QPay нэхэмжлэх үүсгэж чадсангүй. Дахин оролдоно уу."
         case .paymentCheckFailed:
             return "QPay төлбөрийн төлөвийг шалгаж чадсангүй."
+        case .refundPending:
+            return "Захиалга цуцлагдсан. Төлбөр буцаах хүсэлт үүслээ."
         case .paymentTimeout:
             return "Төлбөрийн хугацаа дууссан"
         case .invalidResponse:

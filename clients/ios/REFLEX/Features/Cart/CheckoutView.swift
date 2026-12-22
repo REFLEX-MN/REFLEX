@@ -50,6 +50,7 @@ struct CheckoutView: View {
     @State private var errorMessage = ""
     @State private var canRetryPayment = false
     @State private var cartQuote: CartQuote?
+    @State private var showQuoteError = false
     /// Bumped after a coupon error so the quote is fetched again.
     @State private var quoteRetry = 0
 
@@ -90,10 +91,10 @@ struct CheckoutView: View {
         cartQuote.quote(for: quoteKey)
     }
 
-    /// The quote for this exact cart has not come back yet. Pay waits for it,
-    /// so a claimed coupon is never dropped and billed at full price.
+    /// Guests use the same button to open OTP. Only an authenticated
+    /// checkout needs a quote, and a failed one can reopen the retry alert.
     private var isQuotePending: Bool {
-        cartQuote.couponIds(for: quoteKey) == nil
+        checkoutUserId != nil && cartQuote?.key != quoteKey
     }
 
     private var subtotal: Decimal {
@@ -402,15 +403,11 @@ struct CheckoutView: View {
                 }
             }
             .task(id: quoteKey) {
-                // Not signed in yet (OTP happens on this screen): settle with no
-                // quote so pay stays usable; signing in changes the key and re-quotes.
-                guard checkoutUserId != nil, !cartItems.isEmpty else {
-                    cartQuote = CartQuote(key: quoteKey, quote: nil)
-                    return
-                }
-                await CouponService.shared.refresh()
-                let key = quoteKey
-                cartQuote = await CartQuote.load(items: cartItems, delivery: deliveryOption, key: key)
+                await loadCheckoutQuote()
+            }
+            .alert("Купон шалгаж чадсангүй.", isPresented: $showQuoteError) {
+                Button("Дахин шалгах") { quoteRetry += 1 }
+                Button("Болих", role: .cancel) { }
             }
             .alert("Төлбөр", isPresented: $showError) {
                 if canRetryPayment {
@@ -424,6 +421,54 @@ struct CheckoutView: View {
             } message: {
                 Text(errorMessage)
             }
+    }
+
+    @MainActor
+    private func loadCheckoutQuote() async {
+        showQuoteError = false
+        guard let customerId = checkoutUserId, !cartItems.isEmpty, !showConfirmation else { return }
+        let key = quoteKey
+        cartQuote = nil
+        await CouponService.shared.refresh()
+        guard !Task.isCancelled, key == quoteKey else { return }
+        let result = await CartQuote.load(items: cartItems, delivery: deliveryOption, key: key)
+        guard !Task.isCancelled, key == quoteKey, isCurrentCheckoutCustomer else { return }
+        if result.quote == nil, !isCreatingInvoice, !showQPayPayment, !showConfirmation {
+            // A paid attempt must still be recoverable during a quote outage.
+            do {
+                let paid = try await QPayService.shared.recoverExistingPayment(customerId: customerId)
+                guard !Task.isCancelled, key == quoteKey, isCurrentCheckoutCustomer else { return }
+                if let paid {
+                    try completePaidOrder(paid, customerId: customerId, items: cartItems)
+                    return
+                }
+            } catch QPayError.refundPending(let orderId) {
+                guard !Task.isCancelled, key == quoteKey, isCurrentCheckoutCustomer else { return }
+                cartQuote = result
+                errorMessage = QPayError.refundPending(orderId: orderId).localizedDescription
+                canRetryPayment = false
+                showError = true
+                return
+            } catch {
+                // Keep the saved attempt and retry verification with the quote.
+            }
+            guard !Task.isCancelled, key == quoteKey, isCurrentCheckoutCustomer else { return }
+            showQuoteError = !showError
+        }
+        cartQuote = result
+    }
+
+    private func completePaidOrder(_ order: Order, customerId: String, items: [CartItem]) throws {
+        try QPayService.shared.completeCheckout(order: order, customerId: customerId) { cartUpdate in
+            try appState.reconcileCart(orderId: order.id, customerId: customerId, after: cartUpdate)
+            pendingOrderId = order.id
+            paymentAmount = order.total
+            placedOrder = order
+            AnalyticsService.trackPurchase(orderId: order.id, total: order.total, items: items)
+            withAnimation(.reflexSpring) {
+                showConfirmation = true
+            }
+        }
     }
 
     private func initializeCheckoutIfNeeded() {
@@ -463,6 +508,10 @@ struct CheckoutView: View {
     }
 
     private func handleCheckout() {
+        if checkoutUserId != nil, !isQuotePending, quote == nil {
+            showQuoteError = true
+            return
+        }
         guard isCheckoutInfoValid else {
             // Open whichever collapsed row is missing information.
             withAnimation(.reflexQuick) {
@@ -680,7 +729,10 @@ struct CheckoutView: View {
         }
 
         // Never price an unfinished quote as "no coupons".
-        guard let couponIds = cartQuote.couponIds(for: quoteKey) else { return }
+        guard let couponIds = cartQuote.couponIds(for: quoteKey) else {
+            if !isQuotePending { showQuoteError = true }
+            return
+        }
 
         isCreatingInvoice = true
         let itemsSnapshot = cartItems
@@ -705,16 +757,7 @@ struct CheckoutView: View {
                           FirebaseConfig.currentUserId == customerId else { return }
                     switch result {
                     case .paid(let order):
-                        try QPayService.shared.completeCheckout(order: order, customerId: customerId) { cartUpdate in
-                            try appState.reconcileCart(orderId: order.id, customerId: customerId, after: cartUpdate)
-                            pendingOrderId = order.id
-                            paymentAmount = order.total
-                            placedOrder = order
-                            AnalyticsService.trackPurchase(orderId: order.id, total: order.total, items: itemsSnapshot)
-                            withAnimation(.reflexSpring) {
-                                showConfirmation = true
-                            }
-                        }
+                        try completePaidOrder(order, customerId: customerId, items: itemsSnapshot)
                     case .payment(let session):
                         pendingOrderId = session.orderId
                         paymentAmount = session.total
@@ -780,6 +823,9 @@ struct CheckoutView: View {
                         canRetryPayment = false
                         quoteRetry += 1
                         Task { await CouponService.shared.refresh(force: true) }
+                    case .refundPending:
+                        errorMessage = qpayError.localizedDescription
+                        canRetryPayment = false
                     case .checkoutBusy:
                         errorMessage = qpayError.errorDescription ?? ""
                         canRetryPayment = true

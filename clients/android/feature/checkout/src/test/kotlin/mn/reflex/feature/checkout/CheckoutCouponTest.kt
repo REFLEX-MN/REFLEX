@@ -127,8 +127,26 @@ class CheckoutCouponTest {
     }
 
     @Test
-    fun `a failed quote pays at full price with no coupons and the pre-coupon key`() = runTest(dispatcher) {
+    fun `failed quote blocks invoice until a successful retry`() = runTest(dispatcher) {
         coupons.nextQuote = { null }
+        val checkout = viewModel()
+        advanceUntilIdle()
+        assertTrue(checkout.uiState.value.quoteState.failed)
+        checkout.proceedToPayment()
+        advanceUntilIdle()
+        assertTrue(sentKeys.isEmpty())
+
+        coupons.nextQuote = { quote }
+        checkout.retryQuote()
+        advanceUntilIdle()
+        checkout.proceedToPayment()
+        advanceUntilIdle()
+        assertEquals(listOf(listOf("five")), sentCouponIds)
+    }
+
+    @Test
+    fun `a successful quote without coupons preserves the pre-coupon key`() = runTest(dispatcher) {
+        coupons.nextQuote = { OrderQuote(60_000, 0, total = 60_000) }
         val checkout = viewModel()
         advanceUntilIdle()
         assertEquals(60_000L, checkout.uiState.value.pricedSummary.total)
@@ -162,7 +180,7 @@ class CheckoutCouponTest {
 
     @Test
     fun `earlier_order_paid opens that order instead of an error`() = runTest(dispatcher) {
-        coupons.nextQuote = { null }
+        coupons.nextQuote = { OrderQuote(60_000, 0, total = 60_000) }
         coEvery { qpay.createCheckoutSession(any(), any(), any(), any(), any(), any(), any()) } throws
             EarlierOrderPaidException("order-a")
         val checkout = viewModel()
@@ -179,7 +197,7 @@ class CheckoutCouponTest {
 
     @Test
     fun `a busy checkout shows a retry that reuses the same key`() = runTest(dispatcher) {
-        coupons.nextQuote = { null }
+        coupons.nextQuote = { OrderQuote(60_000, 0, total = 60_000) }
         coEvery { qpay.createCheckoutSession(any(), any(), any(), any(), any(), any(), any()) } answers {
             sentKeys += arg<String>(5)
             throw CheckoutBusyException()

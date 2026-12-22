@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlin.math.max
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,7 @@ import mn.reflex.core.domain.model.QPayCheckoutStatus
 import mn.reflex.core.domain.model.QPayDeepLink
 import mn.reflex.core.domain.model.QPayInvoice
 import mn.reflex.core.domain.repository.CartRepository
+import mn.reflex.core.network.qpay.OrderAlreadyPaidException
 import mn.reflex.core.network.qpay.QPayDataSource
 import javax.inject.Inject
 
@@ -39,7 +41,8 @@ data class QPayPaymentUiState(
     val completionResult: CheckoutCompletionResult? = null,
     val remainingSeconds: Int = 300,
     val error: String? = null,
-    val isTimeout: Boolean = false,
+    val isClosed: Boolean = false,
+    val statusUnknown: Boolean = false,
     val bankAppPrompt: QPayDeepLink? = null
 )
 
@@ -80,12 +83,12 @@ class QPayPaymentViewModel @Inject constructor(
             analyticsTracker.trackEvent("payment_session_missing")
             return
         }
-        if (isSessionExpired(session)) {
-            onSessionTimedOut()
-            return
-        }
         if (session.finalizationState == PendingCheckoutSession.FINALIZATION_FINALIZED) {
             emitCompletion(session)
+            return
+        }
+        if (isSessionExpired(session)) {
+            onSessionTimedOut()
             return
         }
 
@@ -110,26 +113,19 @@ class QPayPaymentViewModel @Inject constructor(
         pollingJob = viewModelScope.launch {
             try {
                 qpayDataSource.pollCheckoutStatus(orderId).collect { response ->
-                    handleCheckoutStatus(response, restartPollingOnPending = false)
+                    handleCheckoutStatus(response)
                 }
+            } catch (error: CancellationException) {
+                throw error
             } catch (_: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isPolling = false,
-                        error = "Төлбөрийн төлөв шалгахад алдаа гарлаа. Дахин оролдоно уу."
-                    )
-                }
-                analyticsTracker.trackEvent(
-                    "payment_failure",
-                    mapOf("reason_code" to "status_check_error")
-                )
+                markStatusUnknown()
             }
         }
     }
 
     fun onAppResumed() {
         val state = _uiState.value
-        if (state.isTimeout || state.isFinalizingOrder || state.completionResult != null) return
+        if (state.isClosed || state.isFinalizingOrder || state.completionResult != null) return
         if (foregroundCheckJob?.isActive == true) return
         val session = checkoutSessionStore.pendingSession.value
         if (session == null || session.orderId != orderId) {
@@ -141,12 +137,12 @@ class QPayPaymentViewModel @Inject constructor(
             }
             return
         }
-        if (isSessionExpired(session)) {
-            onSessionTimedOut()
-            return
-        }
         if (session.finalizationState == PendingCheckoutSession.FINALIZATION_FINALIZED) {
             emitCompletion(session)
+            return
+        }
+        if (isSessionExpired(session)) {
+            onSessionTimedOut()
             return
         }
 
@@ -170,30 +166,37 @@ class QPayPaymentViewModel @Inject constructor(
     private suspend fun checkCheckoutStatus(restartPollingOnPending: Boolean) {
         try {
             val response = qpayDataSource.getCheckoutStatus(orderId)
-            val handled = handleCheckoutStatus(response, restartPollingOnPending = false)
-            if (!handled && restartPollingOnPending && !_uiState.value.isTimeout) {
-                startPolling()
+            val handled = handleCheckoutStatus(response)
+            if (!handled && !_uiState.value.isClosed) {
+                if (_uiState.value.remainingSeconds <= 0) {
+                    // A local deadline does not prove that the invoice expired.
+                    markStatusUnknown()
+                } else if (restartPollingOnPending) {
+                    startPolling()
+                }
             }
+        } catch (error: CancellationException) {
+            throw error
         } catch (_: Exception) {
-            _uiState.update {
-                it.copy(
-                    isPolling = false,
-                    error = "Төлбөрийн төлөв шалгахад алдаа гарлаа. Дахин оролдоно уу."
-                )
-            }
-            analyticsTracker.trackEvent(
-                "payment_failure",
-                mapOf("reason_code" to "status_check_error")
-            )
+            markStatusUnknown()
         }
     }
 
-    private fun handleCheckoutStatus(
-        response: QPayCheckoutStatus,
-        restartPollingOnPending: Boolean
-    ): Boolean {
-        if (response.isPaid) {
-            _uiState.update { it.copy(isPaid = true, isPolling = false, error = null) }
+    private fun markStatusUnknown() {
+        _uiState.update {
+            if (it.isPaid || it.isClosed) it else it.copy(
+                statusUnknown = true,
+                isPolling = false,
+                error = null
+            )
+        }
+        analyticsTracker.trackEvent("payment_failure", mapOf("reason_code" to "status_check_error"))
+    }
+
+    private fun handleCheckoutStatus(response: QPayCheckoutStatus): Boolean {
+        // Late payments on cancelled orders go to refund handling, not fulfillment.
+        if (response.isPaid && !response.status.equals("cancelled", ignoreCase = true)) {
+            _uiState.update { it.copy(isPaid = true, isPolling = false, isClosed = false, statusUnknown = false, error = null) }
             timerJob?.cancel()
             pollingJob?.cancel()
             completePaidOrder()
@@ -205,31 +208,25 @@ class QPayPaymentViewModel @Inject constructor(
             checkoutSessionStore.completePendingRequest(orderId)
             timerJob?.cancel()
             pollingJob?.cancel()
-            if (terminalFailure.reasonCode == "expired") {
-                markSessionTimedOut()
-            } else {
-                val session = checkoutSessionStore.pendingSession.value
-                _uiState.update {
-                    it.copy(
-                        isPolling = false,
-                        isFinalizingOrder = false,
-                        isPaid = false,
-                        error = terminalFailure.message
-                    )
-                }
-                analyticsTracker.trackEvent(
-                    "payment_failure",
-                    (session?.orderIdentityParams().orEmpty() +
-                        mapOf("reason_code" to terminalFailure.reasonCode))
+            val session = checkoutSessionStore.pendingSession.value
+            _uiState.update {
+                it.copy(
+                    isClosed = true, statusUnknown = false, isPolling = false,
+                    isFinalizingOrder = false, isPaid = false, remainingSeconds = 0,
+                    error = terminalFailure.message
                 )
             }
+            val identity = session?.orderIdentityParams().orEmpty()
+            val expired = terminalFailure.reasonCode == "expired"
+            analyticsTracker.trackEvent(
+                "payment_failure",
+                identity + ("reason_code" to if (expired) "timeout" else terminalFailure.reasonCode)
+            )
+            if (expired) analyticsTracker.trackEvent("payment_timeout", identity)
             return true
         }
 
-        _uiState.update { it.copy(error = null) }
-        if (restartPollingOnPending && !_uiState.value.isTimeout) {
-            startPolling()
-        }
+        _uiState.update { it.copy(statusUnknown = false, error = null) }
         return false
     }
 
@@ -321,8 +318,9 @@ class QPayPaymentViewModel @Inject constructor(
 
     fun retryStatusCheck() {
         foregroundCheckJob?.cancel()
+        timeoutCheckJob?.cancel()
         foregroundCheckJob = viewModelScope.launch {
-            _uiState.update { it.copy(error = null) }
+            _uiState.update { it.copy(isPolling = true, error = null) }
             checkCheckoutStatus(restartPollingOnPending = true)
         }
     }
@@ -395,16 +393,31 @@ class QPayPaymentViewModel @Inject constructor(
     }
 
     fun cancel(onCancelled: () -> Unit = {}) {
+        // Leave the session intact until we can verify the bank's response.
+        if (_uiState.value.statusUnknown) {
+            onCancelled()
+            return
+        }
+        if (_uiState.value.isClosed) {
+            checkoutSessionStore.clearPendingSession(orderId)
+            onCancelled()
+            return
+        }
         pollingJob?.cancel()
         timerJob?.cancel()
         foregroundCheckJob?.cancel()
+        timeoutCheckJob?.cancel()
         viewModelScope.launch {
             try {
                 qpayDataSource.cancelCheckout(orderId)
+            } catch (_: OrderAlreadyPaidException) {
+                _uiState.update { it.copy(isClosed = false, statusUnknown = true, isPolling = true) }
+                checkCheckoutStatus(restartPollingOnPending = true)
+                return@launch
+            } catch (error: CancellationException) {
+                throw error
             } catch (_: Exception) {
-                _uiState.update {
-                    it.copy(error = "Төлбөрийн нэхэмжлэл цуцлагдсангүй. Интернэтээ шалгаад дахин оролдоно уу.")
-                }
+                markStatusUnknown()
                 return@launch
             }
 
@@ -438,18 +451,21 @@ class QPayPaymentViewModel @Inject constructor(
     )
 
     private fun terminalFailureFor(response: QPayCheckoutStatus): TerminalPaymentFailure? {
-        if (response.status.equals("cancelled", ignoreCase = true)) {
-            return TerminalPaymentFailure(
-                reasonCode = "cancelled",
-                message = "Захиалга цуцлагдсан байна."
-            )
-        }
-
         return when {
             response.paymentStatus.equals("expired", ignoreCase = true) ->
                 TerminalPaymentFailure(
                     reasonCode = "expired",
                     message = "Төлбөрийн хугацаа дууссан"
+                )
+            response.isPaid && response.status.equals("cancelled", ignoreCase = true) ->
+                TerminalPaymentFailure(
+                    reasonCode = "refund_pending",
+                    message = "Захиалга цуцлагдсан. Төлбөр буцаах хүсэлт үүслээ."
+                )
+            response.status.equals("cancelled", ignoreCase = true) ->
+                TerminalPaymentFailure(
+                    reasonCode = "cancelled",
+                    message = "Захиалга цуцлагдсан байна."
                 )
             response.paymentStatus.equals("failed", ignoreCase = true) ->
                 TerminalPaymentFailure(
@@ -486,40 +502,13 @@ class QPayPaymentViewModel @Inject constructor(
     }
 
     private fun onSessionTimedOut() {
-        if (timeoutCheckJob?.isActive == true) return
-        timeoutCheckJob = viewModelScope.launch {
-            val status = try {
-                qpayDataSource.getCheckoutStatus(orderId)
-            } catch (_: Exception) {
-                null
-            }
-            if (status == null || !handleCheckoutStatus(status, restartPollingOnPending = false)) {
-                markSessionTimedOut()
-            }
-        }
-    }
-
-    private fun markSessionTimedOut() {
-        val session = checkoutSessionStore.pendingSession.value
-        _uiState.update {
-            it.copy(
-                isTimeout = true,
-                isPolling = false,
-                error = null,
-                remainingSeconds = 0
-            )
-        }
-        analyticsTracker.trackEvent(
-            "payment_failure",
-            (session?.orderIdentityParams().orEmpty() + mapOf("reason_code" to "timeout"))
-        )
-        if (session != null) {
-            analyticsTracker.trackEvent("payment_timeout", session.orderIdentityParams())
-        } else {
-            analyticsTracker.trackEvent("payment_timeout")
-        }
+        if (timeoutCheckJob?.isActive == true || _uiState.value.isPaid) return
         pollingJob?.cancel()
-        timerJob?.cancel()
+        foregroundCheckJob?.cancel()
+        _uiState.update { it.copy(remainingSeconds = 0, statusUnknown = true, isPolling = true) }
+        timeoutCheckJob = viewModelScope.launch {
+            checkCheckoutStatus(restartPollingOnPending = false)
+        }
     }
 
     private fun isSessionExpired(session: PendingCheckoutSession): Boolean {

@@ -584,11 +584,15 @@ class CheckoutViewModel @Inject constructor(
         verificationPhone = null
     }
 
+    fun retryQuote() {
+        if (_uiState.value.quoteState.failed) quoteRetry.update { it + 1 }
+    }
+
     fun proceedToPayment() {
         val state = _uiState.value
         if (state.isLoading || submissionInFlight || !canAttemptPayment) return
         // Never price an unfinished quote as "no coupons".
-        if (state.quoteState.isPending) return
+        if (state.quoteState.couponIds == null) return
 
         val structuredDelivery = if (state.deliveryOption == DeliveryOption.DELIVERY) {
             state.toStructuredDeliveryAddress()

@@ -306,18 +306,16 @@ async function settleOrdersBeforeAccountDeletion(docs: FirebaseFirestore.QueryDo
             continue;
         }
 
-        if (asString(data.paymentMethod) === "qpay" && paymentStatus !== "expired") {
-            const invoiceId = asString((data.paymentSession as Record<string, unknown> | undefined)?.invoiceId);
-            if (invoiceId) {
-                const payment = await checkQPayInvoice(invoiceId);
-                if (payment.isPaid) {
-                    await finalizePaidOrder(doc.id, payment.paidAmount);
-                    continue;
-                }
-                await cancelQPayInvoice(invoiceId);
-            }
+        const session = data.paymentSession as Record<string, unknown> | undefined;
+        if (asString(data.paymentMethod) === "qpay" && asString(session?.invoiceId)) {
+            await closeUnpaidQPayOrder(doc.id, {
+                actorUid: asString(data.userId),
+                reason: "account_deleted",
+                missingInvoiceIsClosed: true,
+            });
+        } else {
+            await expireUnpaidOrder(doc.id);
         }
-        await expireUnpaidOrder(doc.id, { cancelOrder: true });
     }
 }
 
@@ -4253,7 +4251,12 @@ async function finalizePaidOrder(
         if (options.cancelOrder && hasDispatchedInventory(orderData)) {
             conflict("order_dispatched", "Dispatched goods require a return before cancellation");
         }
-        const orderStatus = options.cancelOrder ? "cancelled" : asString(orderData.status, "pending");
+        // Legacy expiry released stock and coupons without closing the invoice.
+        // Treat money received after that release like a late cancelled payment.
+        const releasedCheckout = orderData.paymentMethod === "qpay"
+            && orderData.status === "pending" && orderData.paymentStatus === "expired"
+            && !hasReservedInventory(orderData);
+        const orderStatus = options.cancelOrder || releasedCheckout ? "cancelled" : asString(orderData.status, "pending");
         const shouldFulfillPaidOrder = orderStatus !== "cancelled";
         const expectedTotal = Math.max(0, Math.round(asNumber(orderData.total)));
         if (asString(orderData.paymentStatus) === "refunded") {
@@ -4390,7 +4393,7 @@ async function finalizePaidOrder(
 
     if (transactionResult.justFinalized) {
         await writeOrderEvent(orderId, "payment_paid", { paidAmount });
-        if (options.cancelOrder && asString(transactionResult.orderData.status) !== "cancelled") {
+        if (updatedOrder.status === "cancelled" && asString(transactionResult.orderData.status) !== "cancelled") {
             await notifyOrderStatus(updatedOrder, "cancelled");
         }
 
@@ -4432,7 +4435,7 @@ async function finalizePaidOrder(
     });
 }
 
-async function expireUnpaidOrder(orderId: string, options: { cancelOrder?: boolean } = {}) {
+async function expireUnpaidOrder(orderId: string, closedInvoiceId?: string) {
     const orderRef = db.collection(COLLECTIONS.orders).doc(orderId);
     const paymentRef = db.collection(COLLECTIONS.payments).doc(orderId);
 
@@ -4446,14 +4449,16 @@ async function expireUnpaidOrder(orderId: string, options: { cancelOrder?: boole
         const orderData = orderSnapshot.data() || {};
         const paymentStatus = asString(orderData.paymentStatus);
         const orderStatus = asString(orderData.status, "pending");
-        if (paymentStatus === "paid" || orderStatus === "delivered" || orderStatus === "cancelled") {
+        if (paymentStatus === "paid" || paymentStatus === "refunded" || orderStatus === "delivered" || orderStatus === "cancelled") {
             return false;
         }
-        // Already-expired orders are normally left alone, but a cancelOrder
-        // request (account deletion, reconciler) must still be able to move
-        // them to the terminal cancelled state so their PII can be scrubbed.
-        if (paymentStatus === "expired" && !options.cancelOrder) {
-            return false;
+
+        const paymentSession = orderData.paymentSession as Record<string, unknown> | undefined;
+        // Checkout may have attached an invoice since the reconciler read
+        // this order. Never release its hold until that invoice is closed.
+        const invoiceId = asString(paymentSession?.invoiceId);
+        if (orderData.paymentMethod === "qpay" && invoiceId && invoiceId !== closedInvoiceId) {
+            conflict("checkout_state_changed", "QPay invoice changed during expiry");
         }
 
         const coupons = await prepareOrderCouponSettlement(transaction, orderId, orderData);
@@ -4464,10 +4469,9 @@ async function expireUnpaidOrder(orderId: string, options: { cancelOrder?: boole
         }
         coupons.release();
 
-        const paymentSession = orderData.paymentSession as Record<string, unknown> | undefined;
         const orderUpdate: Record<string, unknown> = {
             paymentStatus: "expired",
-            ...(options.cancelOrder ? { status: "cancelled" } : {}),
+            status: "cancelled",
             inventoryReserved: false,
             paymentSession: {
                 ...(paymentSession || {}),
@@ -4514,41 +4518,27 @@ async function checkQPayInvoiceState(invoiceId: string) {
     }
 }
 
-// Closes one unpaid QPay order so its invoice can never be paid:
-// check QPay, delete the invoice, check again (a payment can land between the
-// first check and the delete), then cancel the order and release its stock.
-// If money arrived, the order is finalized instead and "paid" is returned.
-// The order is cancelled only after QPay confirms the invoice is closed: the
-// delete succeeded, or QPay no longer knows the invoice. Our local expiresAt
-// proves nothing, because QPay invoices are created without an expiry.
-// A successful delete is saved on the order (qpayInvoiceDeletedAt) before the
-// recheck, so if anything after it fails, a later attempt knows a not-found
-// invoice is closed and resumes (recheck, then cancel).
-// - missingInvoiceIsClosed: an invoice QPay no longer knows on the first
-//   check counts as closed even without that mark (an older cancel deleted it).
-// QPay errors, including a failed delete, are thrown; nothing is cancelled.
-// An order whose invoice we deleted at QPay (qpayInvoiceDeletedAt) but that
-// is still open: a close stopped part-way. Status polls and the reconciler
-// finish it through closeUnpaidQPayOrder instead of asking QPay about an
-// invoice that no longer exists.
-// An invoice deleted at QPay whose order is still unpaid and open. A payment
-// that landed during the delete leaves the mark on a paid (later maybe
-// refunded or shipped) order; those are settled and must never be expired.
-function hasUnfinishedQPayClosure(orderData: Record<string, unknown>) {
-    const paymentStatus = asString(orderData.paymentStatus, "pending");
-    return Boolean(orderData.qpayInvoiceDeletedAt)
-        && asString(orderData.status) !== "cancelled"
-        && (paymentStatus === "pending" || paymentStatus === "awaiting_payment");
+// A provider delete may have succeeded before our recheck failed. Retry that
+// closure, and use the same path when the local payment window runs out.
+function qpayClosureReason(orderData: Record<string, unknown>) {
+    if (orderData.status === "cancelled" || orderData.status === "delivered") return null;
+    if (orderData.paymentStatus === "expired") return "payment_expired";
+    if (!["pending", "awaiting_payment"].includes(asString(orderData.paymentStatus, "pending"))) return null;
+    if (orderData.qpayInvoiceDeletedAt) return "invoice_already_deleted";
+    return isOrderPaymentExpired(orderData) ? "payment_expired" : null;
 }
 
-function finishQPayClosure(orderId: string) {
+function finishQPayClosure(orderId: string, reason: string) {
     return closeUnpaidQPayOrder(orderId, {
         actorUid: "system:qpay",
-        reason: "invoice_already_deleted",
+        reason,
         missingInvoiceIsClosed: true,
     });
 }
 
+// QPay invoices have no expiry. Check, delete, then check again before
+// releasing stock because a payment can land during the delete. Persist the
+// delete so the next status poll or reconciliation can finish a failed recheck.
 async function closeUnpaidQPayOrder(
     orderId: string,
     options: { actorUid: string; reason: string; missingInvoiceIsClosed: boolean },
@@ -4575,7 +4565,7 @@ async function closeUnpaidQPayOrder(
         }
     }
 
-    await expireUnpaidOrder(orderId, { cancelOrder: true });
+    await expireUnpaidOrder(orderId, invoiceId);
     const snapshot = await orderRef.get();
     const order = mapOrder(orderId, snapshot.data() || {});
     // A webhook may have finalized the payment while we were talking to QPay.
@@ -6049,8 +6039,9 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
             return mapOrder(snapshot.id, orderData);
         }
 
-        if (hasUnfinishedQPayClosure(orderData)) {
-            return (await finishQPayClosure(orderId)).order;
+        const closureReason = qpayClosureReason(orderData);
+        if (closureReason) {
+            return (await finishQPayClosure(orderId, closureReason)).order;
         }
 
         const payment = await checkQPayInvoiceState(invoiceId);
@@ -6061,10 +6052,6 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
         // stored order is the answer.
         if (payment.missing) {
             return mapOrder(snapshot.id, orderData);
-        }
-
-        if (isOrderPaymentExpired(orderData)) {
-            await expireUnpaidOrder(orderId);
         }
 
         const updated = await orderRef.get();
@@ -7903,6 +7890,20 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
         return snapshot.docs.map((doc) => mapOrder(doc.id, doc.data() || {}));
     });
 
+    app.get("/v1/admin/orders/:orderId", {
+        schema: {
+            tags: ["Admin"],
+            params: z.object({ orderId: z.string().min(1).regex(/^[^/]+$/) }),
+            response: { 200: OrderResponseSchema },
+        },
+    }, async (request) => {
+        requireRole(request, ["staff", "admin"]);
+        const { orderId } = request.params as { orderId: string };
+        const snapshot = await db.collection(COLLECTIONS.orders).doc(orderId).get();
+        if (!snapshot.exists) notFound("Order not found");
+        return mapOrder(snapshot.id, snapshot.data() || {});
+    });
+
     app.post("/v1/admin/orders/:orderId/refund-request", {
         schema: {
             tags: ["Admin"],
@@ -7955,8 +7956,10 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 if (order.paymentStatus !== "paid") {
                     badRequest("refund_not_allowed", "Refund requests require a paid order");
                 }
-                const refundAmount = body.amount ?? order.total;
-                if (refundAmount <= 0 || refundAmount > order.total) {
+                // A reference-only update above can omit the amount. A new request
+                // must never turn a client parsing failure into a full refund.
+                const refundAmount = body.amount;
+                if (refundAmount == null || refundAmount <= 0 || refundAmount > order.total) {
                     badRequest("refund_amount_invalid", "Refund amount must be greater than zero and no more than the order total");
                 }
 
@@ -8587,6 +8590,14 @@ export async function reconcilePendingPayments(limit = 100) {
         .orderBy("createdAt", "asc")
         .limit(limit)
         .get();
+    // Drain legacy expiries separately so they cannot crowd out active payments.
+    // Closing or refunding each one moves it out of this query.
+    const releasedSnapshot = await db.collection(COLLECTIONS.orders)
+        .where("paymentMethod", "==", "qpay")
+        .where("paymentStatus", "==", "expired")
+        .where("status", "==", "pending")
+        .limit(limit)
+        .get();
     const pickupSnapshot = await db.collection(COLLECTIONS.orders)
         .where("paymentMethod", "==", "pickup")
         .where("paymentStatus", "==", "pending")
@@ -8596,19 +8607,20 @@ export async function reconcilePendingPayments(limit = 100) {
 
     let finalized = 0;
     let expired = 0;
-    for (const doc of qpaySnapshot.docs) {
+    for (const doc of [...qpaySnapshot.docs, ...releasedSnapshot.docs]) {
         try {
             const order = mapOrder(doc.id, doc.data() || {});
             const session = order.paymentSession;
             if (!session?.invoiceId) {
-                if (isPaymentExpired(order.createdAt)) {
-                    await expireUnpaidOrder(order.id, { cancelOrder: true });
+                if (order.paymentStatus === "expired" || isPaymentExpired(order.createdAt)) {
+                    await expireUnpaidOrder(order.id);
                     expired += 1;
                 }
                 continue;
             }
-            if (hasUnfinishedQPayClosure(doc.data() || {})) {
-                const { outcome, order: closedOrder } = await finishQPayClosure(order.id);
+            const closureReason = qpayClosureReason(doc.data() || {});
+            if (closureReason) {
+                const { outcome, order: closedOrder } = await finishQPayClosure(order.id, closureReason);
                 if (outcome === "closed") expired += 1;
                 if (closedOrder.paymentStatus === "paid") finalized += 1;
                 continue;
@@ -8619,11 +8631,6 @@ export async function reconcilePendingPayments(limit = 100) {
                 if (updatedOrder.paymentStatus === "paid") {
                     finalized += 1;
                 }
-                continue;
-            }
-            if (session.expiresAt && new Date(session.expiresAt).getTime() <= Date.now()) {
-                await expireUnpaidOrder(order.id);
-                expired += 1;
             }
         } catch (error) {
             logger.error("payments.reconciliation.order_failed", {
@@ -8639,7 +8646,7 @@ export async function reconcilePendingPayments(limit = 100) {
         try {
             const order = mapOrder(doc.id, doc.data() || {});
             if (Date.now() - new Date(order.createdAt).getTime() >= pickupHoldMs) {
-                await expireUnpaidOrder(order.id, { cancelOrder: true });
+                await expireUnpaidOrder(order.id);
                 expired += 1;
             }
         } catch (error) {
@@ -8651,7 +8658,7 @@ export async function reconcilePendingPayments(limit = 100) {
         }
     }
 
-    return { checked: qpaySnapshot.size + pickupSnapshot.size, finalized, expired };
+    return { checked: qpaySnapshot.size + releasedSnapshot.size + pickupSnapshot.size, finalized, expired };
 }
 
 // Ends timed sales whose saleEndsAt has passed. Runs from the

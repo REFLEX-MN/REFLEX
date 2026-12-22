@@ -15,6 +15,7 @@ import mn.reflex.core.domain.model.HomeLive
 import mn.reflex.core.domain.model.HomeSettings
 import mn.reflex.core.domain.model.HomeTakeover
 import mn.reflex.core.domain.model.Product
+import mn.reflex.core.domain.repository.ProductLoadState
 import mn.reflex.core.network.algolia.AlgoliaDataSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -138,6 +139,18 @@ class ProductRepositoryImplTest {
         coVerify(exactly = 1) { dependencies.catalogProductsApiClient.fetchProducts(any(), any()) }
         coVerify(exactly = 0) { dependencies.catalogProductsApiClient.fetchCategories() }
         coVerify(exactly = 0) { dependencies.catalogProductsApiClient.fetchCampaigns() }
+    }
+
+    @Test
+    fun `failed cold load can retry and distinguish an empty catalog`() = runTest {
+        val dependencies = productRepositoryDependencies()
+        coEvery { dependencies.catalogProductsApiClient.fetchProducts(any(), any()) } throws java.io.IOException()
+        dependencies.repository.refreshShopCatalog()
+        assertEquals(ProductLoadState.FAILED, dependencies.repository.productLoadState.first())
+
+        coEvery { dependencies.catalogProductsApiClient.fetchProducts(any(), any()) } returns emptyList()
+        dependencies.repository.refreshShopCatalog(force = true)
+        assertEquals(ProductLoadState.LOADED, dependencies.repository.productLoadState.first())
     }
 
     @Test

@@ -42,6 +42,14 @@ final class AdminServiceTests: XCTestCase {
         }
     }
 
+    func testRefundAmountRejectsAmbiguousOrInvalidInput() {
+        for text in ["", "10,000", "10 000", "10.5", "-1", "0", "1e3", "NaN", "20001"] {
+            XCTAssertNil(AdminRefundRequestInput.parseAmount(text, maximum: 20000), text)
+        }
+        XCTAssertEqual(AdminRefundRequestInput.parseAmount(" 10000 ", maximum: 20000), 10000)
+        XCTAssertEqual(AdminRefundRequestInput.parseAmount("20000", maximum: 20000), 20000)
+    }
+
     func testRefundSettlementKeepsServerFulfillmentAndPaymentState() async throws {
         for paymentStatus in ["refunded", "paid"] {
             let client = MockAPIClient()
@@ -56,7 +64,7 @@ final class AdminServiceTests: XCTestCase {
                 "status": "confirmed", "createdAt": "2025-01-01T00:00:00.000Z",
                 "confirmedAt": "2025-01-02T00:00:00.000Z",
             ] as [String: Any]
-            client.register(.get, path: "/v1/admin/orders", payload: [original])
+            client.register(.get, path: "/v1/admin/orders/delivered-order", payload: original)
             client.register(.patch, path: "/v1/admin/orders/delivered-order/status", payload: settled)
 
             let updated = try await AdminService(apiClient: client).updateOrderPaymentStatus(

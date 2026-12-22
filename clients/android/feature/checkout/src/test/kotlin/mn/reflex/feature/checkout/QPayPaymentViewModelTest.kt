@@ -25,6 +25,7 @@ import mn.reflex.core.domain.model.PaymentStatus
 import mn.reflex.core.domain.model.QPayInvoice
 import mn.reflex.core.domain.model.QPayCheckoutStatus
 import mn.reflex.core.domain.repository.CartRepository
+import mn.reflex.core.network.qpay.OrderAlreadyPaidException
 import mn.reflex.core.network.qpay.QPayDataSource
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -200,6 +201,10 @@ class QPayPaymentViewModelTest {
         val analyticsTracker = mockk<AnalyticsTracker>(relaxed = true)
 
         every { qpayDataSource.pollCheckoutStatus("order-timeout") } returns emptyFlow()
+        coEvery { qpayDataSource.getCheckoutStatus("order-timeout") } returns QPayCheckoutStatus(
+            orderId = "order-timeout", status = "cancelled", paymentStatus = "expired", isPaid = false,
+            invoiceId = "invoice-timeout", paidAmount = null, sessionState = "expired"
+        )
 
         val viewModel = QPayPaymentViewModel(
             savedStateHandle = SavedStateHandle(mapOf("orderId" to "order-timeout", "amount" to 50000L)),
@@ -212,7 +217,7 @@ class QPayPaymentViewModelTest {
         advanceTimeBy(Constants.QPAY_TIMEOUT_MS + 1000)
         advanceUntilIdle()
 
-        assertTrue(viewModel.uiState.value.isTimeout)
+        assertTrue(viewModel.uiState.value.isClosed)
         assertTrue(!viewModel.uiState.value.isPolling)
         coVerify(exactly = 0) { cartRepository.clearCart() }
         verify {
@@ -329,7 +334,7 @@ class QPayPaymentViewModelTest {
 
         advanceUntilIdle()
 
-        assertTrue(viewModel.uiState.value.isTimeout)
+        assertTrue(viewModel.uiState.value.isClosed)
         assertTrue(!viewModel.uiState.value.isPolling)
         assertEquals("order-backend-expired", checkoutSessionStore.pendingSession.value?.orderId)
         assertNotEquals(requestKey, checkoutSessionStore.pendingRequestKey("expired-checkout"))
@@ -528,7 +533,7 @@ class QPayPaymentViewModelTest {
     }
 
     @Test
-    fun `expired session stays recoverable and enters timeout state on load`() = runTest(dispatcher) {
+    fun `offline at deadline stays retryable and recovers on resume`() = runTest(dispatcher) {
         val invoice = QPayInvoice(
             invoiceId = "invoice-expired",
             qrText = "qr"
@@ -545,6 +550,8 @@ class QPayPaymentViewModelTest {
         val cartRepository = mockk<CartRepository>(relaxed = true)
         val analyticsTracker = mockk<AnalyticsTracker>(relaxed = true)
 
+        coEvery { qpayDataSource.getCheckoutStatus("order-expired") } throws IllegalStateException("offline")
+
         val viewModel = QPayPaymentViewModel(
             savedStateHandle = SavedStateHandle(mapOf("orderId" to "order-expired", "amount" to 246000L)),
             qpayDataSource = qpayDataSource,
@@ -555,8 +562,58 @@ class QPayPaymentViewModelTest {
 
         advanceUntilIdle()
 
-        assertTrue(viewModel.uiState.value.isTimeout)
+        assertTrue(!viewModel.uiState.value.isClosed)
+        assertTrue(viewModel.uiState.value.statusUnknown)
         assertEquals("order-expired", checkoutSessionStore.pendingSession.value?.orderId)
+        coEvery { qpayDataSource.getCheckoutStatus("order-expired") } returns QPayCheckoutStatus(
+            orderId = "order-expired", status = "confirmed", paymentStatus = "paid", isPaid = true,
+            invoiceId = "invoice-expired", paidAmount = 246000L, sessionState = "paid"
+        )
+        viewModel.onAppResumed()
+        advanceUntilIdle()
+        assertEquals("order-expired", viewModel.uiState.value.completionResult?.orderId)
+    }
+
+    @Test
+    fun `late payment on a cancelled order never clears the cart`() = runTest(dispatcher) {
+        val store = CheckoutSessionStore().apply { setPendingSession("late", QPayInvoice("invoice", "qr"), 50000) }
+        val source = mockk<QPayDataSource>()
+        val cart = mockk<CartRepository>(relaxed = true)
+        every { source.pollCheckoutStatus("late") } returns flowOf(
+            QPayCheckoutStatus(
+                orderId = "late", status = "cancelled", paymentStatus = "paid", isPaid = true,
+                invoiceId = "invoice", paidAmount = 50000L, sessionState = "paid"
+            )
+        )
+        val viewModel = QPayPaymentViewModel(
+            SavedStateHandle(mapOf("orderId" to "late")), source, cart, store, mockk(relaxed = true)
+        )
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.isClosed)
+        assertEquals("Захиалга цуцлагдсан. Төлбөр буцаах хүсэлт үүслээ.", viewModel.uiState.value.error)
+        assertNull(viewModel.uiState.value.completionResult)
+        viewModel.cancel()
+        assertNull(store.pendingSession.value)
+        coVerify(exactly = 0) { source.cancelCheckout(any()) }
+        coVerify(exactly = 0) { cart.clearCart() }
+    }
+
+    @Test
+    fun `cancel racing a successful payment verifies and completes the order`() = runTest(dispatcher) {
+        val store = CheckoutSessionStore().apply { setPendingSession("paid", QPayInvoice("invoice", "qr"), 50000) }
+        val source = mockk<QPayDataSource>()
+        every { source.pollCheckoutStatus("paid") } returns emptyFlow()
+        coEvery { source.cancelCheckout("paid") } throws OrderAlreadyPaidException()
+        coEvery { source.getCheckoutStatus("paid") } returns QPayCheckoutStatus(
+            orderId = "paid", status = "confirmed", paymentStatus = "paid", isPaid = true,
+            invoiceId = "invoice", paidAmount = 50000L, sessionState = "paid"
+        )
+        val viewModel = QPayPaymentViewModel(
+            SavedStateHandle(mapOf("orderId" to "paid")), source, mockk(relaxed = true), store, mockk(relaxed = true)
+        )
+        viewModel.cancel { error("must not dismiss as cancelled") }
+        advanceUntilIdle()
+        assertEquals("paid", viewModel.uiState.value.completionResult?.orderId)
     }
 
     @Test
@@ -583,7 +640,7 @@ class QPayPaymentViewModelTest {
                 dataSource, mockk<CartRepository>(relaxed = true), store, mockk<AnalyticsTracker>(relaxed = true)
             )
             advanceUntilIdle()
-            assertTrue(viewModel.uiState.value.isTimeout)
+            assertEquals(paymentStatus == "expired", viewModel.uiState.value.isClosed)
             assertEquals("aged-order", store.pendingSession.value?.orderId)
             if (paymentStatus == "expired") {
                 assertNotEquals(key, store.pendingRequestKey("aged-checkout"))
@@ -625,9 +682,19 @@ class QPayPaymentViewModelTest {
         viewModel.onAppResumed()
         runCurrent()
 
-        assertEquals("Төлбөрийн төлөв шалгахад алдаа гарлаа. Дахин оролдоно уу.", viewModel.uiState.value.error)
+        assertTrue(viewModel.uiState.value.statusUnknown)
         assertTrue(!viewModel.uiState.value.isPolling)
         assertNull(viewModel.uiState.value.completionResult)
+        viewModel.retryStatusCheck()
+        runCurrent()
+        assertTrue(viewModel.uiState.value.statusUnknown)
+        assertTrue(!viewModel.uiState.value.isPolling)
+        var left = false
+        viewModel.cancel { left = true }
+        runCurrent()
+        assertTrue(left)
+        coVerify(exactly = 0) { qpayDataSource.cancelCheckout(any()) }
+        assertEquals("order-status-error", checkoutSessionStore.pendingSession.value?.orderId)
     }
 
     @Test

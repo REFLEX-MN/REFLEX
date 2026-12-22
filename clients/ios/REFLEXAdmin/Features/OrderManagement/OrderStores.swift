@@ -32,6 +32,7 @@ enum OrderListFilter: String, CaseIterable, Identifiable {
 final class OrderListStore {
     private let orderService: AdminOrderServicing
     private var hasLoaded = false
+    private var refreshTokens: [String: UUID] = [:]
 
     var state: LoadState<[AdminOrder]> = .idle
     var reloadErrorMessage: String?
@@ -83,7 +84,7 @@ final class OrderListStore {
     }
 
     /// Inline row action: moves an order to its next status with the same
-    /// backend call as the detail screen, then refreshes the list. Returns
+    /// backend call as the detail screen, then refreshes that row. Returns
     /// false (with `actionErrorMessage` set) on failure or re-entry.
     @discardableResult
     func advance(order: AdminOrder, to newStatus: OrderStatus) async -> Bool {
@@ -94,16 +95,37 @@ final class OrderListStore {
         actionErrorMessage = nil
         do {
             try await orderService.updateOrderStatus(orderId: order.id, status: newStatus)
-            await reload()
-            if let message = reloadErrorMessage ?? state.errorMessage {
-                state = .failed(message)
-                reloadErrorMessage = nil
-                actionErrorMessage = message
-                return false
-            }
-            return true
+            return await refreshOrder(id: order.id)
         } catch {
             actionErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func refreshOrder(id: String) async -> Bool {
+        let token = UUID()
+        refreshTokens[id] = token
+        defer {
+            if refreshTokens[id] == token { refreshTokens[id] = nil }
+        }
+        reloadErrorMessage = nil
+        do {
+            let updated = try await orderService.fetchOrder(id: id)
+            guard refreshTokens[id] == token, var rows = state.value else { return false }
+            rows.removeAll { $0.id == id }
+            if let updated { rows.append(updated) }
+            state = .loaded(rows)
+            return true
+        } catch {
+            guard refreshTokens[id] == token else { return false }
+            if updatingOrderIds.contains(id) {
+                // The inline action committed. Block another advance from a stale row.
+                state = .failed(error.localizedDescription)
+                actionErrorMessage = error.localizedDescription
+            } else {
+                reloadErrorMessage = error.localizedDescription
+            }
             return false
         }
     }

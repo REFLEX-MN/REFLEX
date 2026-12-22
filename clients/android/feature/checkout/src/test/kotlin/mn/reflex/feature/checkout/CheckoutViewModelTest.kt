@@ -103,7 +103,7 @@ class CheckoutViewModelTest {
         checkoutSessionStore = store,
         analyticsTracker = mockk<AnalyticsTracker>(relaxed = true),
         deliveryMetadataDataSource = metadataSource,
-        couponRepository = mockk<mn.reflex.core.domain.repository.CouponRepository>(relaxed = true) { every { coupons } returns kotlinx.coroutines.flow.MutableStateFlow(emptyList()); io.mockk.coEvery { quote(any(), any()) } returns null }
+        couponRepository = mockk<mn.reflex.core.domain.repository.CouponRepository>(relaxed = true) { every { coupons } returns kotlinx.coroutines.flow.MutableStateFlow(emptyList()); io.mockk.coEvery { quote(any(), any()) } returns mn.reflex.core.domain.model.OrderQuote(60_000, 0, total = 60_000) }
     )
 
     private fun snapshot(handle: SavedStateHandle) =

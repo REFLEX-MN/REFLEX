@@ -21,6 +21,7 @@ import mn.reflex.core.domain.model.HomeCatalog
 import mn.reflex.core.domain.model.Product
 import mn.reflex.core.domain.model.ProductSize
 import mn.reflex.core.domain.repository.FavoritesRepository
+import mn.reflex.core.domain.repository.ProductLoadState
 import mn.reflex.core.domain.repository.ProductRepository
 import mn.reflex.core.domain.repository.SearchRepository
 import javax.inject.Inject
@@ -58,6 +59,7 @@ data class ShopUiState(
     val favoriteIds: Set<String> = emptySet(),
     val searchHistory: List<String> = emptyList(),
     val isLoading: Boolean = true,
+    val loadFailed: Boolean = false,
     val isSearching: Boolean = false
 )
 
@@ -131,16 +133,16 @@ class ShopViewModel @Inject constructor(
             sortOption = filters.sort,
             selectedSizes = filters.sizes,
             priceRange = filters.priceRange,
-            priceFilterActive = filters.priceFilterActive,
-            isLoading = products.isEmpty() && categories.isEmpty()
+            priceFilterActive = filters.priceFilterActive
         )
     }
 
     val uiState = combine(
         catalogUiState,
         favoritesRepository.favoriteIds,
-        searchRepository.searchHistory
-    ) { catalogState, favorites, history ->
+        searchRepository.searchHistory,
+        productRepository.productLoadState
+    ) { catalogState, favorites, history, loadState ->
         ShopUiState(
             products = catalogState.products,
             filteredProducts = catalogState.filteredProducts,
@@ -155,7 +157,8 @@ class ShopViewModel @Inject constructor(
             priceFilterActive = catalogState.priceFilterActive,
             favoriteIds = favorites,
             searchHistory = history,
-            isLoading = catalogState.isLoading
+            isLoading = catalogState.products.isEmpty() && loadState == ProductLoadState.LOADING,
+            loadFailed = catalogState.products.isEmpty() && loadState == ProductLoadState.FAILED
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ShopUiState())
 
@@ -174,6 +177,11 @@ class ShopViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    fun retryCatalog() {
+        if (!uiState.value.loadFailed) return
+        viewModelScope.launch { productRepository.refreshShopCatalog(force = true) }
     }
 
     fun toggleFavorite(productId: String) {
@@ -300,8 +308,7 @@ class ShopViewModel @Inject constructor(
         val sortOption: SortOption,
         val selectedSizes: Set<ProductSize>,
         val priceRange: ClosedFloatingPointRange<Float>,
-        val priceFilterActive: Boolean,
-        val isLoading: Boolean
+        val priceFilterActive: Boolean
     )
 
     private data class CatalogProducts(

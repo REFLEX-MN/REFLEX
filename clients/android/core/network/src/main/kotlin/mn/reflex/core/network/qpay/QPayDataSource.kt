@@ -109,6 +109,8 @@ private data class BackendErrorDto(
     val details: JsonObject? = null
 )
 
+class OrderAlreadyPaidException : IllegalStateException()
+
 class CheckoutRecoveryRequiredException(message: String) : IllegalStateException(message)
 
 /** The customer's earlier QPay order turned out paid (backend #39). Open [orderId] instead of an error. */
@@ -190,10 +192,12 @@ class QPayDataSource @Inject constructor(
     }
 
     suspend fun cancelCheckout(orderId: String) {
-        post<BackendQPayOrderDto>(
+        val order = post<BackendQPayOrderDto>(
             path = "/v1/orders/$orderId/cancel",
             idempotencyKey = UUID.randomUUID().toString()
         )
+        // A previously cancelled order can still have a late payment awaiting refund.
+        if (order.paymentStatus.equals("paid", ignoreCase = true)) throw OrderAlreadyPaidException()
     }
 
     fun pollCheckoutStatus(orderId: String): Flow<QPayCheckoutStatus> = flow {
@@ -394,6 +398,7 @@ class QPayDataSource @Inject constructor(
         }
         val earlierOrderId = backendError?.details?.get("orderId")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
         return when {
+            statusCode == 409 && backendError?.code == "order_already_paid" -> OrderAlreadyPaidException()
             statusCode == 409 && backendError?.code == "checkout_recovery_required" -> CheckoutRecoveryRequiredException(message)
             backendError?.code == "earlier_order_paid" && earlierOrderId != null -> EarlierOrderPaidException(earlierOrderId)
             backendError?.code in setOf("earlier_order_unresolved", "checkout_in_progress") -> CheckoutBusyException()

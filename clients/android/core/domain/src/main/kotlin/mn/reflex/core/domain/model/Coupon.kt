@@ -166,22 +166,21 @@ class CouponSignInRequiredException : IllegalStateException("Нэвтэрч ор
 
 /**
  * The quote for one exact cart. [key] covers the lines, delivery, customer,
- * claimed coupons and retry count (see [cartQuoteKey]). [quote] is null when
- * the backend gave none: signed out, no quote route yet, or an error. Then the
- * cart prices locally and checkout sends no coupons.
+ * claimed coupons and retry count (see [cartQuoteKey]). Signed-out and empty carts
+ * skip pricing. A failed request must never authorize a full-price invoice.
  */
-data class CartQuote(val key: String, val quote: OrderQuote?)
+data class CartQuote(val key: String, val quote: OrderQuote?, val failed: Boolean = false)
 
 /** The quote for the cart behind [key]; null while it loads or when there is none. */
 fun CartQuote?.quoteFor(key: String?): OrderQuote? = this?.takeIf { it.key == key }?.quote
 
 /**
  * Coupon ids a checkout of the cart behind [key] may send. null means that
- * cart's quote is still loading, so pay must wait: treating it as "no coupons"
+ * cart's quote is loading or failed, so pay must wait: treating it as "no coupons"
  * would bill full price. Empty means it settled with no coupons.
  */
 fun CartQuote?.couponIdsFor(key: String?): List<String>? {
-    val settled = this?.takeIf { key != null && it.key == key } ?: return null
+    val settled = this?.takeIf { key != null && it.key == key && !it.failed } ?: return null
     return settled.quote?.couponIds.orEmpty()
 }
 
@@ -194,12 +193,15 @@ data class CartQuoteState(val key: String? = null, val cartQuote: CartQuote? = n
     val quote: OrderQuote?
         get() = cartQuote.quoteFor(key)
 
-    /** null while the current cart's quote loads: pay must wait. */
+    /** null while loading or after a failed request: pay must wait. */
     val couponIds: List<String>?
         get() = cartQuote.couponIdsFor(key)
 
     val isPending: Boolean
-        get() = couponIds == null
+        get() = cartQuote == null || cartQuote.key != key
+
+    val failed: Boolean
+        get() = !isPending && cartQuote?.failed == true
 
     /**
      * Folds one [mn.reflex.core.domain.repository.cartQuotes] emission. A
