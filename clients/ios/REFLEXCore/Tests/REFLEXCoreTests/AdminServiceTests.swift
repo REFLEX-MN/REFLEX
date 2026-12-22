@@ -42,6 +42,23 @@ final class AdminServiceTests: XCTestCase {
         }
     }
 
+    func testOrderLookupFallsBackOnlyForAnOlderBackend() async throws {
+        for code in ["not_found", "order_not_found"] {
+            let client = MockAPIClient()
+            let path = "/v1/admin/orders/order-1"
+            client.registerFailure(.get, path: path, error: BackendAPIError.server(
+                statusCode: 404, response: .init(error: "Not found", code: code, details: nil)
+            ))
+            client.register(.get, path: "/v1/admin/orders", payload: [orderPayload(id: "order-1")])
+
+            let order = try await AdminService(apiClient: client).fetchOrder(id: "order-1")
+
+            let legacy = code == "not_found"
+            XCTAssertEqual(order?.id, legacy ? "order-1" : nil)
+            XCTAssertEqual(client.requests.map(\.path), legacy ? [path, "/v1/admin/orders"] : [path])
+        }
+    }
+
     func testRefundAmountRejectsAmbiguousOrInvalidInput() {
         for text in ["", "10,000", "10 000", "10.5", "-1", "0", "1e3", "NaN", "20001"] {
             XCTAssertNil(AdminRefundRequestInput.parseAmount(text, maximum: 20000), text)

@@ -33,6 +33,9 @@ final class OrderListStore {
     private let orderService: AdminOrderServicing
     private var hasLoaded = false
     private var refreshTokens: [String: UUID] = [:]
+    // A list request can return an older snapshot after a row change.
+    // Record changes while it runs, including nil for deleted orders.
+    private var changesDuringReload: [String: AdminOrder?]?
 
     var state: LoadState<[AdminOrder]> = .idle
     var reloadErrorMessage: String?
@@ -112,7 +115,9 @@ final class OrderListStore {
         reloadErrorMessage = nil
         do {
             let updated = try await orderService.fetchOrder(id: id)
-            guard refreshTokens[id] == token, var rows = state.value else { return false }
+            guard refreshTokens[id] == token else { return false }
+            changesDuringReload?.updateValue(updated, forKey: id)
+            guard var rows = state.value else { return state.isLoading }
             rows.removeAll { $0.id == id }
             if let updated { rows.append(updated) }
             state = .loaded(rows)
@@ -131,17 +136,24 @@ final class OrderListStore {
     }
 
     func reload() async {
-        let previousOrders = orders
+        guard changesDuringReload == nil else { return }
+        changesDuringReload = [:]
+        defer { changesDuringReload = nil }
         let hadLoadedContent = state.hasValue
         reloadErrorMessage = nil
         if !hadLoadedContent {
             state = .loading
         }
         do {
-            state = .loaded(try await orderService.fetchAllOrders())
+            var rows = try await orderService.fetchAllOrders()
+            guard state.errorMessage == nil else { return }
+            if let changes = changesDuringReload, !changes.isEmpty {
+                rows.removeAll { changes.keys.contains($0.id) }
+                rows.append(contentsOf: changes.values.compactMap { $0 })
+            }
+            state = .loaded(rows)
         } catch {
             if hadLoadedContent {
-                state = .loaded(previousOrders)
                 reloadErrorMessage = error.localizedDescription
             } else {
                 state = .failed(error.localizedDescription)

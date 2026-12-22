@@ -599,7 +599,9 @@ describe("admin list routes", () => {
         expect(response.statusCode).toBe(200);
         expect(response.json()).toMatchObject({ id: "order_2", userId: "user_2", total: 2000 });
         expect((await getOrder("admin-token", "order_1")).statusCode).toBe(200);
-        expect((await getOrder("staff-token", "missing")).statusCode).toBe(404);
+        const missing = await getOrder("staff-token", "missing");
+        expect(missing.statusCode).toBe(404);
+        expect(missing.json().code).toBe("order_not_found");
         expect((await getOrder("customer-token", "order_2")).statusCode).toBe(403);
     });
 

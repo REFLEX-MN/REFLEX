@@ -220,6 +220,24 @@ final class AdminStoreTests: XCTestCase {
         XCTAssertTrue(store.orders.contains { $0.id == "other" })
     }
 
+    @MainActor
+    func testOrderChangeDuringListLoadSurvivesOlderSnapshot() async {
+        let order = makeOrder(status: .confirmed)
+        let service = MockOrderService(orders: [order, makeOrder(id: "other")])
+        let store = OrderListStore(orderService: service)
+        service.beforeReturningOrders = {
+            service.orders = [makeOrder(id: order.id, status: .shipped)]
+            await store.refreshOrder(id: order.id)
+        }
+        defer { service.beforeReturningOrders = nil }
+
+        await store.loadIfNeeded()
+
+        XCTAssertEqual(store.orders.first { $0.id == order.id }?.status, .shipped)
+        XCTAssertTrue(store.orders.contains { $0.id == "other" })
+        XCTAssertEqual(service.orderListFetchCount, 1)
+    }
+
     func testOrderAdvanceReloadFailureRequiresRefreshBeforeMoreActions() async {
         let order = makeOrder(status: .confirmed, paymentStatus: .paid)
         let service = MockOrderService(orders: [order])

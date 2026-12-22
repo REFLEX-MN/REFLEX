@@ -1253,8 +1253,11 @@ public final class AdminService {
                 queryItems: nil
             )
             return order
-        } catch BackendAPIError.server(statusCode: 404, _) {
+        } catch BackendAPIError.server(404, let response) where response.code == "order_not_found" {
             return nil
+        } catch BackendAPIError.server(404, let response) where response.code == "not_found" {
+            // Older backends lack the single-order route. Keep their rows visible during rollout.
+            return try await fetchOrderDTOs(limit: nil).first { $0.id == id }
         }
     }
 

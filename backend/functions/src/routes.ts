@@ -7900,7 +7900,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
         requireRole(request, ["staff", "admin"]);
         const { orderId } = request.params as { orderId: string };
         const snapshot = await db.collection(COLLECTIONS.orders).doc(orderId).get();
-        if (!snapshot.exists) notFound("Order not found");
+        if (!snapshot.exists) throw new HttpError(404, "order_not_found", "Order not found");
         return mapOrder(snapshot.id, snapshot.data() || {});
     });
 
