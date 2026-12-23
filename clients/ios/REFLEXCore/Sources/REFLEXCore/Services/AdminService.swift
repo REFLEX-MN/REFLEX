@@ -36,6 +36,17 @@ public struct BackendAdminSessionResponse: Decodable, Sendable {
     }
 }
 
+public struct SupplierLine: Decodable, Sendable {
+    public let purchaseStatus: String?
+    public let supplierOrderId: String?
+    public let productId: String
+    public let size: String
+    public let link: String
+    public let skuId: String
+    public let label: String
+    public let quantity: Int
+}
+
 /// Admin service for product, category, and campaign management
 @Observable
 public final class AdminService {
@@ -51,6 +62,35 @@ public final class AdminService {
     }
 
     // MARK: - Product Management
+
+    public func importSupplierProduct(
+        link: String, cargoMnt: Int, markupMnt: Int, etaMinDays: Int, etaMaxDays: Int
+    ) async throws -> AdminProduct {
+        struct ImportRequest: Encodable, Sendable {
+            let link: String
+            let cargoMnt: Int
+            let markupMnt: Int
+            let preorder: ProductPreorder
+        }
+
+        let product: BackendProductDTO = try await apiClient.request(
+            "/v1/admin/pinduoduo/import", method: .post,
+            body: ImportRequest(
+                link: link, cargoMnt: cargoMnt, markupMnt: markupMnt,
+                preorder: ProductPreorder(etaMinDays: etaMinDays, etaMaxDays: etaMaxDays)
+            ),
+            requiresAuth: true, requiresAppCheck: true,
+            idempotencyKey: UUID().uuidString, queryItems: nil
+        )
+        return AdminProduct(dto: product)
+    }
+
+    public func fetchSupplierLines(orderId: String) async throws -> [SupplierLine] {
+        try await apiClient.request(
+            "/v1/admin/orders/\(orderId)/pinduoduo", method: .get, body: nil,
+            requiresAuth: true, requiresAppCheck: true, idempotencyKey: nil, queryItems: nil
+        )
+    }
 
     /// Create a new product
     public func createProduct(_ input: ProductInput) async throws -> String {
@@ -1554,6 +1594,7 @@ public struct ProductVideoInput: Equatable, Sendable {
 // MARK: - Admin Product Model (includes stock & active status)
 
 public struct AdminProduct: Identifiable {
+    public let isSupplierManaged: Bool
     public let id: String
     public let name: String
     public let description: String
@@ -1576,6 +1617,7 @@ public struct AdminProduct: Identifiable {
     public let preorder: ProductPreorder?
 
     fileprivate init(dto: BackendProductDTO) {
+        self.isSupplierManaged = dto.isSupplierManaged
         self.id = dto.id
         self.name = dto.name
         self.description = dto.description
@@ -1607,6 +1649,7 @@ public struct AdminProduct: Identifiable {
     }
 
     public init(id: String, data: [String: Any]) {
+        self.isSupplierManaged = data["isSupplierManaged"] as? Bool ?? false
         self.id = id
         self.name = data["name"] as? String ?? ""
         self.description = data["description"] as? String ?? ""
@@ -2769,6 +2812,7 @@ private struct BackendProductImageDTO: Decodable, Sendable {
 }
 
 private struct BackendProductDTO: Decodable, Sendable {
+    let isSupplierManaged: Bool
     let id: String
     let name: String
     let description: String
@@ -2790,6 +2834,7 @@ private struct BackendProductDTO: Decodable, Sendable {
     let updatedAt: Date
 
     private enum CodingKeys: String, CodingKey {
+        case isSupplierManaged
         case id
         case name
         case description
@@ -2820,6 +2865,7 @@ private struct BackendProductDTO: Decodable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
+        isSupplierManaged = try container.decodeIfPresent(Bool.self, forKey: .isSupplierManaged) ?? false
         id = try container.decode(String.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
         description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""

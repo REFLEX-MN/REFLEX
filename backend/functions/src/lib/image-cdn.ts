@@ -68,3 +68,12 @@ export function renderImageCdnVariant(source: Buffer, width: ImageCdnWidth) {
         .webp({ quality: WEBP_QUALITY })
         .toBuffer();
 }
+
+export function buildFirebaseMediaDownloadUrl(bucketName: string, objectPath: string, downloadToken: string) {
+    const encodedObjectPath = encodeURIComponent(objectPath);
+    const params = new URLSearchParams({
+        alt: "media",
+        token: downloadToken,
+    });
+    return `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodedObjectPath}?${params.toString()}`;
+}
