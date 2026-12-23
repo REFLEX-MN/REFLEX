@@ -120,10 +120,14 @@ async function areas(config: Config) {
     const parsed = areasSchema.safeParse(await api(config, "/zones/areas/search"));
     if (!parsed.success) conflict("boxfox_geo_failed", "Invalid Boxfox area list");
     const byId = new Map<number, { areaId: string; duuregId: number; name: string }>();
+    const ambiguous = new Set<number>();
     for (const area of parsed.data) {
         const match = location(area.district, area.khoroo);
-        if (!match) continue;
-        if (byId.has(match.id)) conflict("boxfox_geo_failed", "Ambiguous Boxfox area");
+        if (!match || ambiguous.has(match.id)) continue;
+        if (byId.delete(match.id)) {
+            ambiguous.add(match.id);
+            continue;
+        }
         byId.set(match.id, { areaId: area.id, duuregId: match.duuregId, name: match.name });
     }
     if (!byId.size) conflict("boxfox_geo_failed", "No matching Boxfox areas");
@@ -164,11 +168,12 @@ export async function listOrders(config: Config): Promise<{ list: Record<string,
     return { list: [...matches.values()] };
 }
 
-export async function createOrder(config: Config, input: BoxfoxOrderInput) {
+export async function createOrder(config: Config, input: BoxfoxOrderInput, beforeSubmit?: () => Promise<void>) {
     if (!/^[A-Za-z0-9_-]+$/.test(input.remoteId)) badRequest("boxfox_order_invalid", "Invalid REFLEX order ID");
     const area = (await areas(config)).get(input.horooId);
     if (!area) badRequest("boxfox_area_missing", "Address is outside the mapped Boxfox areas");
     const marker = `[REFLEX_ORDER_ID:${input.remoteId}]`;
+    await beforeSubmit?.();
     const result = await api(config, "/orders", {
         phone: input.phone,
         areaId: area.areaId,
@@ -188,8 +193,12 @@ export async function deleteOrder(config: Config, sid: string) {
         badRequest("boxfox_order_invalid", "Cannot cancel a legacy order through Boxfox 3.0");
     }
     const result = await api(config, "/orders/delete", { ids: [sid.slice(orderRef.length)] });
-    if (result && typeof result === "object" && (("deleted" in result && !result.deleted)
-        || ("error" in result && result.error) || ("success" in result && !result.success))) {
+    const confirmation = z.object({
+        deleted: z.union([z.literal(true), z.literal(1)]).optional(),
+        success: z.literal(true).optional(),
+        error: z.union([z.null(), z.literal(false), z.literal("")]).optional(),
+    }).safeParse(result);
+    if (!confirmation.success || !(confirmation.data.deleted || confirmation.data.success)) {
         conflict("boxfox_delete_failed", "Boxfox did not delete the order");
     }
     return { deleted: true };

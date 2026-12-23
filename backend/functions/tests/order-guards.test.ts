@@ -2438,23 +2438,73 @@ describe("order and bootstrap guards", () => {
         });
     });
 
-    it("does not advance a paid order when retry finds a returned delivery", async () => {
+    function seedBoxfoxRetry(overrides: Record<string, unknown> = {}) {
+        seedReleaseOrder("retry", {
+            deliveryOption: "delivery",
+            deliveryAddress: { horooId: 42, building: "A", apartment: "B", district: "Test", khoroo: "1", id: "test" },
+        });
+        setStoredDoc("deliveryJobs", "retry", {
+            provider: "boxfox", status: "queued", attempts: 1, boxfoxVersion: 3, v3Submitted: true, ...overrides,
+        });
+    }
+
+    it.each([
+        ["RETURNED", "failed_terminal", "issue", "confirmed", 0],
+        ["DELIVERED", "delivered", "delivered", "delivered", 1],
+        ["CREATED", "pending", "ready_for_handoff", "confirmed", 1],
+        ["OUT_FOR_DELIVERY", "sent", "in_transit", "shipped", 1],
+    ])("recovers the actual %s courier state on retry", async (remote, status, handoff, orderStatus, recovered) => {
         vi.stubEnv("BOXFOX_ENABLED", "true");
+        vi.stubEnv("BOXFOX_API_VERSION", "3");
         const provider = await import("../src/lib/providers/boxfox");
         const lookup = vi.spyOn(provider, "listBoxfoxOrders").mockResolvedValue({
-            list: [{ remoteId: "returned", sid: "v3:old", status: "RETURNED" }],
+            list: [{ remoteId: "retry", sid: "v3:old", status: remote }],
         });
         try {
-            seedReleaseOrder("returned", {
-                deliveryOption: "delivery",
-                deliveryAddress: { horooId: 42, building: "A", apartment: "B", district: "Test", khoroo: "1", id: "test" },
-            });
-            setStoredDoc("deliveryJobs", "returned", { provider: "boxfox", status: "queued", attempts: 1 });
+            seedBoxfoxRetry();
+            const { retryFailedBoxfoxDeliveries } = await import("../src/routes");
+            expect((await retryFailedBoxfoxDeliveries()).recovered).toBe(recovered);
+            const job = { status, externalId: "v3:old", handoff: { status: handoff } };
+            expect(getStoredDoc("deliveryJobs", "retry")?.data).toMatchObject(job);
+            expect(getStoredDoc("orders", "retry")?.data).toMatchObject({ status: orderStatus, deliveryJob: job });
+        } finally {
+            lookup.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("leaves a paid 3.0-only address for the compatible worker after rollback", async () => {
+        vi.stubEnv("BOXFOX_ENABLED", "true");
+        vi.stubEnv("BOXFOX_API_VERSION", "1");
+        try {
+            seedReleaseOrder("area", { deliveryOption: "delivery", deliveryAddress: { horooId: 10001 } });
+            setStoredDoc("deliveryJobs", "area", { provider: "boxfox", status: "queued", attempts: 0 });
+            const { retryFailedBoxfoxDeliveries } = await import("../src/routes");
+            await retryFailedBoxfoxDeliveries();
+            expect(getStoredDoc("deliveryJobs", "area")?.data).toMatchObject({ status: "queued", attempts: 0, boxfoxVersion: 3 });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it.each(["unavailable", "missing", "rollback"])("avoids a second create on %s lookup", async scenario => {
+        vi.stubEnv("BOXFOX_ENABLED", "true");
+        vi.stubEnv("BOXFOX_API_VERSION", scenario === "rollback" ? "1" : "3");
+        const provider = await import("../src/lib/providers/boxfox");
+        const lookup = vi.spyOn(provider, "listBoxfoxOrders").mockResolvedValue({ list: [] });
+        const create = vi.spyOn(provider, "createBoxfoxOrder").mockResolvedValue({ sid: "duplicate" });
+        if (scenario === "unavailable") lookup.mockRejectedValue(new Error("offline"));
+        try {
+            seedBoxfoxRetry({ attempts: 4 });
             const { retryFailedBoxfoxDeliveries } = await import("../src/routes");
             expect((await retryFailedBoxfoxDeliveries()).recovered).toBe(0);
-            expect(getStoredDoc("deliveryJobs", "returned")?.data).toMatchObject({ status: "failed_terminal", externalId: "v3:old" });
-            expect(getStoredDoc("orders", "returned")?.data.status).toBe("confirmed");
+            expect(create).not.toHaveBeenCalled();
+            expect(lookup).toHaveBeenCalledTimes(scenario === "rollback" ? 0 : 1);
+            const job = getStoredDoc("deliveryJobs", "retry")?.data;
+            expect(job?.attempts).toBe(scenario === "missing" ? 5 : 4);
+            if (scenario === "unavailable") expect(job).toMatchObject({ status: "failed_retryable", nextRetryAt: expect.any(String) });
         } finally {
+            create.mockRestore();
             lookup.mockRestore();
             vi.unstubAllEnvs();
         }

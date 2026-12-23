@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { normalizeBoxfoxDeliveryStatus } from "../src/lib/order-workflows";
+import { normalizeBoxfoxDeliveryStatus, shouldQueueBoxfoxDeliveryJob } from "../src/lib/order-workflows";
 
 const base = "https://boxfox.example.invalid/api/v1";
 const addresses = [
@@ -52,6 +52,34 @@ describe("Boxfox 3.0", () => {
         expect(geo.horooList.map(h => [h.id, h.duuregId])).toEqual([[8, 3], [42, 4], [1811, 345]]);
     });
 
+    it("quarantines all copies of a duplicated area and keeps other destinations usable", async () => {
+        login();
+        const rows = [...addresses, { ...addresses[0], id: "b" }, { ...addresses[0], id: "c" }];
+        fetchMock.mockResolvedValueOnce(Response.json(rows))
+            .mockResolvedValueOnce(Response.json(rows))
+            .mockResolvedValueOnce(Response.json(rows))
+            .mockResolvedValueOnce(Response.json({ id: "other" }));
+        const geo = await provider.fetchBoxfoxGeoMetadata();
+        expect(geo.horooList.map(h => h.id)).toEqual([8, 1811]);
+        const beforeSubmit = vi.fn();
+        await expect(provider.createBoxfoxOrder(input, beforeSubmit)).rejects.toMatchObject({ code: "boxfox_area_missing" });
+        expect(beforeSubmit).not.toHaveBeenCalled();
+        await expect(provider.createBoxfoxOrder({ ...input, horooId: 8 }, beforeSubmit)).resolves.toEqual({ sid: "v3:other" });
+        expect(beforeSubmit).toHaveBeenCalledOnce();
+    });
+
+    it("keeps accepted orders out of the dispatch queue", () => {
+        expect(shouldQueueBoxfoxDeliveryJob({ status: "pending", externalId: "v3:abc" })).toBe(false);
+        expect(normalizeBoxfoxDeliveryStatus("Delivered successfully")).toBe("delivered");
+        expect(normalizeBoxfoxDeliveryStatus("not delivered")).not.toBe("delivered");
+    });
+
+    it.each([false, null, {}, { deleted: 0, success: true }])("requires positive cancellation evidence for %j", async result => {
+        login();
+        fetchMock.mockResolvedValueOnce(Response.json(result));
+        await expect(provider.deleteBoxfoxOrder("v3:abc")).rejects.toMatchObject({ code: "boxfox_delete_failed" });
+    });
+
     it("rejects a different store before sending any address or order", async () => {
         login("other");
         await expect(provider.createBoxfoxOrder(input)).rejects.toMatchObject({ code: "boxfox_store_mismatch" });
@@ -90,7 +118,7 @@ describe("Boxfox 3.0", () => {
         expect(fetchMock.mock.calls[5][0]).toBe(base + "/orders?notCreated=1");
         expect(list).toEqual([{ remoteId: "ref-1", sid: "v3:remote-123", status: "OUT_FOR_DELIVERY" }]);
         expect(normalizeBoxfoxDeliveryStatus(list?.[0]?.status)).toBe("sent");
-        expect(normalizeBoxfoxDeliveryStatus("CREATED")).toBe("sent");
+        expect(normalizeBoxfoxDeliveryStatus("CREATED")).toBe("pending");
         expect(normalizeBoxfoxDeliveryStatus("DELIVERED")).toBe("delivered");
     });
 

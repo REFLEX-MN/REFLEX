@@ -234,6 +234,18 @@ describe("Boxfox webhook", () => {
         });
     }
 
+    it("reads a leading comment marker and replaces a numeric legacy ID with the callback SID", async () => {
+        seedShippedOrder();
+        docs.set("deliveryJobs/order_1", { externalId: "123" });
+        const response = await app.inject({
+            method: "POST", url: "/v1/webhooks/boxfox",
+            headers: { "x-webhook-secret": "boxfox-test-secret" },
+            payload: { comment: "[REFLEX_ORDER_ID:order_1] notes", status: "OUT_FOR_DELIVERY", sid: "legacy-123" },
+        });
+        expect(response.statusCode).toBe(200);
+        expect(docs.get("deliveryJobs/order_1")).toMatchObject({ status: "sent", externalId: "legacy-123" });
+    });
+
     it.each([undefined, "abc"])("preserves a verified 3.0 handle when the callback sends %s", async sid => {
         seedShippedOrder();
         docs.set("deliveryJobs/order_1", { externalId: "v3:abc" });

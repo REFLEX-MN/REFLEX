@@ -118,9 +118,9 @@ export type BoxfoxOrderInput = {
     products: Array<{ code: string; qty: number }>;
 };
 
-export async function createBoxfoxOrder(input: BoxfoxOrderInput): Promise<{ id?: number; sid?: string }> {
+export async function createBoxfoxOrder(input: BoxfoxOrderInput, beforeV3Submit?: () => Promise<void>): Promise<{ id?: number; sid?: string }> {
     const config = getBoxfoxConfig();
-    if (config.useV3) return v3.createOrder(config, input);
+    if (config.useV3) return v3.createOrder(config, input, beforeV3Submit);
     if (input.horooId >= 10_000) badRequest("boxfox_area_invalid", "Address requires Boxfox 3.0");
     return authedBoxfoxRequest<{ id?: number; sid?: string }>("/order_create", {
         method: "POST",

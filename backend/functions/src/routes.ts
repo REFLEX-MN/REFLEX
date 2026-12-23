@@ -2460,6 +2460,9 @@ function assertAddressCompatible(address: Record<string, unknown>, metadata: { h
     if (!districtId || !horooId) {
         badRequest("delivery_address_invalid", "Delivery address must include districtId and horooId");
     }
+    if (horooId >= 10_000 && !currentBoxfoxConfig().useV3) {
+        badRequest("delivery_address_mismatch", "Selected area requires Boxfox 3.0");
+    }
     const district = metadata.duuregList.find((entry) => entry.id === districtId);
     const horoo = metadata.horooList.find((entry) => entry.id === horooId);
     if (!district || !horoo || horoo.duuregId !== districtId) {
@@ -3817,7 +3820,7 @@ function canApplyBoxfoxWebhookToOrder(order: Order) {
         && order.status !== "cancelled";
 }
 
-async function sendOrderToBoxfox(orderId: string, order: Order, attemptNumber: number) {
+async function sendOrderToBoxfox(orderId: string, order: Order, attemptNumber: number, submitted: boolean) {
     const address = order.deliveryAddress;
     if (!address) {
         badRequest("delivery_address_required", "Delivery orders require a delivery address");
@@ -3830,34 +3833,34 @@ async function sendOrderToBoxfox(orderId: string, order: Order, attemptNumber: n
         badRequest("delivery_address_invalid", "Delivery address must include detailed building and apartment information");
     }
 
-    const handoff = buildOrderHandoffSnapshot(
-        order,
-        handoffStatusFromDeliveryStatus("sent", "boxfox_dispatched"),
-        (order.deliveryJob as Record<string, unknown> | null | undefined)?.handoff as Record<string, unknown> | null | undefined,
-    );
-    const existingRemoteOrder = attemptNumber > 1
-        ? (await listBoxfoxOrders()).list?.find((row) => extractOrderIdFromBoxfoxRow(row) === order.id)
-        : undefined;
-    if (existingRemoteOrder?.ambiguous) {
-        conflict("boxfox_duplicate_order", "Multiple Boxfox deliveries for this order");
-    }
-    if (existingRemoteOrder && asString(existingRemoteOrder.sid).startsWith("v3:")) {
-        const status = normalizeBoxfoxDeliveryStatus(existingRemoteOrder.status);
-        if (status !== "sent" && status !== "delivered") {
-            // A remote ID proves the create succeeded, not that the courier dispatched it.
-            const deliveryJob = {
-                provider: "boxfox", externalId: asString(existingRemoteOrder.sid), attempts: attemptNumber,
-                status: status === "cancelled" ? "cancelled" : "failed_terminal",
-                lastError: "Boxfox delivery requires manual review",
-                handoff: { ...handoff, status: "issue" },
-                nextRetryAt: null, processingLeaseUntil: null, updatedAt: serverTimestamp(),
-            };
-            await persistDeliveryJob(orderId, deliveryJob);
-            await db.collection(COLLECTIONS.orders).doc(orderId).set({ deliveryJob }, { merge: true });
-            await writeOrderEvent(orderId, "delivery_job_failed", { status: deliveryJob.status, attempts: attemptNumber });
+    let existingRemoteOrder: Record<string, unknown> | undefined;
+    if (attemptNumber > 1 || submitted) {
+        try {
+            existingRemoteOrder = (await listBoxfoxOrders()).list?.find(row => extractOrderIdFromBoxfoxRow(row) === order.id);
+        } catch (error) {
+            // A failed lookup is not a failed dispatch. Keep the remaining create budget.
+            await failBoxfoxOrderSync(order, attemptNumber - 1, error);
             return false;
         }
     }
+    if (existingRemoteOrder?.ambiguous) {
+        conflict("boxfox_duplicate_order", "Multiple Boxfox deliveries for this order");
+    }
+    if (!existingRemoteOrder && submitted) {
+        // A missing list entry cannot prove that a previous POST failed.
+        conflict("boxfox_create_unconfirmed", "Verify previous Boxfox submission before resending");
+    }
+    const source = existingRemoteOrder ? "boxfox_reconciled" : "boxfox_dispatched";
+    const status = currentBoxfoxConfig().useV3
+        ? normalizeBoxfoxDeliveryStatus(existingRemoteOrder ? existingRemoteOrder.status : "CREATED")
+        : "sent";
+    const accepted = status === "pending" || status === "sent" || status === "delivered";
+    const jobStatus = accepted || status === "cancelled" ? status : "failed_terminal";
+    const handoff = buildOrderHandoffSnapshot(
+        order,
+        handoffStatusFromDeliveryStatus(jobStatus, source),
+        (order.deliveryJob as Record<string, unknown> | null | undefined)?.handoff as Record<string, unknown> | null | undefined,
+    );
     const result = existingRemoteOrder
         ? {
             sid: asString(existingRemoteOrder.sid),
@@ -3883,14 +3886,24 @@ async function sendOrderToBoxfox(orderId: string, order: Order, attemptNumber: n
                 code: asString((item as Record<string, unknown>).lineCode) || buildBoxfoxProductCode(item.productId, item.size),
                 qty: item.quantity,
             })),
+        }, async () => {
+            // Mark before the POST, including if the worker dies before it can save the response.
+            const ref = db.collection(COLLECTIONS.deliveryJobs).doc(orderId);
+            await db.runTransaction(async transaction => {
+                const job = await transaction.get(ref);
+                if (job.get("v3Submitted") || job.get("status") === "cancelled") {
+                    conflict("boxfox_create_blocked", "Boxfox job already submitted or cancelled");
+                }
+                transaction.set(ref, { v3Submitted: true }, { merge: true });
+            });
         });
 
     const deliveryJob = {
         provider: "boxfox",
-        status: "sent",
+        status: jobStatus,
         externalId: asString(result.sid || result.id),
         attempts: attemptNumber,
-        lastError: null,
+        lastError: accepted ? null : "Boxfox delivery requires manual review",
         nextRetryAt: null,
         processingLeaseUntil: null,
         handoff,
@@ -3899,9 +3912,10 @@ async function sendOrderToBoxfox(orderId: string, order: Order, attemptNumber: n
 
     await persistDeliveryJob(orderId, deliveryJob);
     await db.collection(COLLECTIONS.orders).doc(orderId).set({ deliveryJob }, { merge: true });
-    await writeOrderEvent(orderId, "delivery_job_sent", { externalId: deliveryJob.externalId, attempts: attemptNumber });
-    await autoAdvanceOrderFromDeliveryProgress(order, "sent", "boxfox_dispatched");
-    return true;
+    const event = !accepted ? "delivery_job_failed" : status === "sent" ? "delivery_job_sent" : "delivery_status_reconciled";
+    await writeOrderEvent(orderId, event, { status: jobStatus, externalId: deliveryJob.externalId, attempts: attemptNumber });
+    if (accepted) await autoAdvanceOrderFromDeliveryProgress(order, status, source);
+    return accepted;
 }
 
 async function failBoxfoxOrderSync(order: Order, attemptNumber: number, error: unknown) {
@@ -4003,12 +4017,26 @@ async function claimBoxfoxDeliveryJob(orderId: string, leaseMs: number) {
             return false;
         }
 
+        const version = currentBoxfoxConfig().useV3 ? 3 : 1;
+        const attempts = asNumber(existing.attempts);
+        // Attempts predating version tracking were sent through the legacy endpoint.
+        const pinned = existing.boxfoxVersion ?? (attempts > 0 ? 1 : version);
+        if (pinned !== version) return false;
+        if (version === 1 && !existing.boxfoxVersion) {
+            // A paid 3.0-only address must wait for the 3.0 worker, even before its first claim.
+            const order = await transaction.get(db.collection(COLLECTIONS.orders).doc(orderId));
+            if (asNumber(order.get("deliveryAddress")?.horooId) >= 10_000) {
+                transaction.set(jobRef, { boxfoxVersion: 3 }, { merge: true });
+                return false;
+            }
+        }
         transaction.set(jobRef, {
+            boxfoxVersion: version,
             processingLeaseUntil,
             updatedAt: serverTimestamp(),
         }, { merge: true });
 
-        return true;
+        return { attempts, submitted: existing.v3Submitted === true };
     });
 }
 
@@ -8601,7 +8629,8 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                     // A status callback cannot replace a verified cancellation handle.
                     const stored = [existingJob.get("externalId"), current.get("deliveryJob")?.externalId]
                         .map(value => asString(value)).filter(Boolean);
-                    const externalId = stored.find(id => id.startsWith("v3:")) || stored[0] || asString(body.sid || body.externalId);
+                    const legacySid = /^\d+$/.test(stored[0]) ? asString(body.sid) : "";
+                    const externalId = stored.find(id => id.startsWith("v3:")) || legacySid || stored[0] || asString(body.sid || body.externalId);
                     transaction.set(ref, {
                         deliveryJob: { provider: "boxfox", ...jobPatch, externalId, updatedAt: serverTimestamp() },
                         updatedAt: serverTimestamp(),
@@ -8853,7 +8882,7 @@ export async function syncBoxfoxDeliveryStatuses() {
     const [jobs, external] = await Promise.all([
         db.collection(COLLECTIONS.deliveryJobs)
             .where("provider", "==", "boxfox")
-            .where("status", "in", ["sent", "failed_retryable"])
+            .where("status", "in", ["pending", "sent", "failed_retryable"])
             .get(),
         listBoxfoxOrders(),
     ]);
@@ -8863,6 +8892,8 @@ export async function syncBoxfoxDeliveryStatuses() {
     for (const doc of jobs.docs) {
         const match = list.find((entry) => extractOrderIdFromBoxfoxRow(entry) === doc.id);
         if (!match || match.ambiguous) continue;
+        const version = doc.get("boxfoxVersion") ?? (asString(doc.get("externalId")).startsWith("v3:") ? 3 : 1);
+        if (version !== (currentBoxfoxConfig().useV3 ? 3 : 1)) continue;
         const status = normalizeBoxfoxDeliveryStatus(match.status || match.statName || match.state);
         const orderSnapshot = await db.collection(COLLECTIONS.orders).doc(doc.id).get();
         const order = orderSnapshot.exists
@@ -8993,9 +9024,9 @@ export async function retryFailedBoxfoxDeliveries() {
             continue;
         }
 
-        const attemptNumber = asNumber(doc.get("attempts"), 0) + 1;
+        const attemptNumber = claimed.attempts + 1;
         try {
-            if (await sendOrderToBoxfox(order.id, order, attemptNumber)) recovered += 1;
+            if (await sendOrderToBoxfox(order.id, order, attemptNumber, claimed.submitted)) recovered += 1;
         } catch (error) {
             await failBoxfoxOrderSync(order, attemptNumber, error);
         }
