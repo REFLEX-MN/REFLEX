@@ -98,6 +98,28 @@ describe("Boxfox 3.0", () => {
         expect(fetchMock.mock.calls.some(([url, init]) => url === base + "/orders" && init?.method === "POST")).toBe(false);
     });
 
+    it("uses the unique listed order ID instead of a callback SID and rejects conflicting order IDs", async () => {
+        login();
+        listForCancellation();
+        await expect(provider.deleteBoxfoxOrder("v3:different", input.remoteId)).rejects.toMatchObject({ code: "boxfox_order_mismatch" });
+        listForCancellation();
+        fetchMock.mockResolvedValueOnce(Response.json({ deleted: 1 }));
+        await expect(provider.deleteBoxfoxOrder("v3:event-id", input.remoteId, "callback"))
+            .resolves.toMatchObject({ deleted: true, sid: "v3:abc" });
+        expect(fetchMock).toHaveBeenLastCalledWith(base + "/orders/delete", expect.objectContaining({
+            body: JSON.stringify({ ids: ["abc"] }),
+        }));
+    });
+
+    it("never resolves a callback to an ambiguous store order", async () => {
+        login();
+        const row = { id: "abc", storeId: "store-a", comment: "[REFLEX_ORDER_ID:ref-1]", status: "CREATED" };
+        fetchMock.mockResolvedValueOnce(Response.json([row])).mockResolvedValueOnce(Response.json([{ ...row, id: "def" }]));
+        await expect(provider.deleteBoxfoxOrder("v3:event-id", input.remoteId, "callback"))
+            .rejects.toMatchObject({ code: "boxfox_order_mismatch" });
+        expect(fetchMock.mock.calls.some(([url]) => url === base + "/orders/delete")).toBe(false);
+    });
+
     it("refuses to delete another order in the same store", async () => {
         login();
         listForCancellation();

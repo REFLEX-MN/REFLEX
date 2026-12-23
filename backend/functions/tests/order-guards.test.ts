@@ -2541,7 +2541,7 @@ describe("order and bootstrap guards", () => {
         const handoff = { status: status === "sent" ? "in_transit" : status };
         const create = vi.spyOn(provider, "createBoxfoxOrder").mockImplementation(async (_, beforeSubmit) => {
             await beforeSubmit?.();
-            const progress = { status, handoff, externalId: status === "cancelled" ? "v3:old" : null };
+            const progress = { status, handoff, externalId: status === "delivered" ? null : "v3:old", callbackOnly: status === "sent" };
             setStoredDoc("orders", "retry", {
                 deliveryJob: progress, status: status === "cancelled" ? "cancelled" : "confirmed",
             }, { merge: true });
@@ -2597,6 +2597,31 @@ describe("order and bootstrap guards", () => {
             expect(getStoredDoc("orders", "retry")?.data.deliveryJob).toMatchObject(warning);
             expect(getStoredDoc("deliveryJobs", "retry")?.data).toMatchObject(warning);
         } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("persists the confirmed cancellation ID when the first callback used a different SID", async () => {
+        vi.stubEnv("BOXFOX_ENABLED", "true");
+        vi.stubEnv("BOXFOX_API_VERSION", "3");
+        const provider = await import("../src/lib/providers/boxfox");
+        const remove = vi.spyOn(provider, "deleteBoxfoxOrder").mockResolvedValue({ deleted: true, sid: "v3:order" });
+        try {
+            const job = { provider: "boxfox", status: "pending", externalId: "v3:event", attempts: 1 };
+            seedReleaseOrder("callback_cancel", { deliveryOption: "delivery", deliveryJob: job, paymentStatus: "pending" });
+            setStoredDoc("deliveryJobs", "callback_cancel", { ...job, boxfoxVersion: 3, callbackOnly: true });
+            const response = await app.inject({
+                method: "PATCH", url: "/v1/admin/orders/callback_cancel/status",
+                headers: { authorization: "Bearer admin-token", "idempotency-key": "callback-cancel" },
+                payload: { status: "cancelled" },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(remove).toHaveBeenCalledWith("v3:event", "callback_cancel", "callback");
+            const confirmed = { status: "cancelled", externalId: "v3:order" };
+            expect(getStoredDoc("deliveryJobs", "callback_cancel")?.data).toMatchObject({ ...confirmed, callbackOnly: false });
+            expect(getStoredDoc("orders", "callback_cancel")?.data.deliveryJob).toMatchObject(confirmed);
+        } finally {
+            remove.mockRestore();
             vi.unstubAllEnvs();
         }
     });

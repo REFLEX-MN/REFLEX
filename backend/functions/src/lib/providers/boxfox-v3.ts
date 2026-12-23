@@ -188,16 +188,16 @@ export async function createOrder(config: Config, input: BoxfoxOrderInput, befor
     return { sid: orderRef + created.data.id };
 }
 
-export async function deleteOrder(config: Config, sid: string, remoteId?: string) {
+export async function deleteOrder(config: Config, sid: string, remoteId: string | undefined, source: "order" | "callback") {
     if (!sid.startsWith(orderRef) || sid.length === orderRef.length) {
         badRequest("boxfox_order_invalid", "Cannot cancel a legacy order through Boxfox 3.0");
     }
-    // A signed status callback can carry an ID, but only the store listing binds it to this order.
+    // A callback SID may identify an event. Only an order ID from this store can target a delete.
     const match = (await listOrders(config)).list.find(row => row.remoteId === remoteId);
-    if (!match || match.ambiguous || match.sid !== sid) {
+    if (!match || match.ambiguous || typeof match.sid !== "string" || (source === "order" && match.sid !== sid)) {
         conflict("boxfox_order_mismatch", "Cannot verify Boxfox cancellation target");
     }
-    const result = await api(config, "/orders/delete", { ids: [sid.slice(orderRef.length)] });
+    const result = await api(config, "/orders/delete", { ids: [match.sid.slice(orderRef.length)] });
     const confirmation = z.object({
         deleted: z.union([z.literal(true), z.literal(1)]).optional(),
         success: z.literal(true).optional(),
@@ -206,5 +206,5 @@ export async function deleteOrder(config: Config, sid: string, remoteId?: string
     if (!confirmation.success || !(confirmation.data.deleted || confirmation.data.success)) {
         conflict("boxfox_delete_failed", "Boxfox did not delete the order");
     }
-    return { deleted: true };
+    return { deleted: true, sid: match.sid };
 }

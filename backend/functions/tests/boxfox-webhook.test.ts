@@ -262,6 +262,7 @@ describe("Boxfox webhook", () => {
         expect(response.statusCode).toBe(200);
         expect(docs.get("orders/order_1")).toMatchObject({ deliveryJob: { externalId: "v3:abc" } });
         expect(docs.get("deliveryJobs/order_1")).toMatchObject({ status: "sent", externalId: "v3:abc" });
+        expect(Boolean(docs.get("deliveryJobs/order_1")?.callbackOnly)).toBe(!("externalId" in job));
     });
 
     it("does not advance an order that an admin cancelled while the delivery webhook was processing", async () => {
