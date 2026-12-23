@@ -160,7 +160,9 @@ export function extractOrderIdFromBoxfoxRow(row: Record<string, unknown>) {
 
 export function normalizeBoxfoxDeliveryStatus(value: unknown): DeliveryStatus {
     const status = typeof value === "string" ? value.trim().toLowerCase() : "";
-    if (status.includes("deliver")) return "delivered";
+    if (status === "out_for_delivery" || status === "postponed" || status === "created") return "sent";
+    if (status === "returned" || status === "pickup_return") return "failed_terminal";
+    if (status === "delivered") return "delivered";
     if (status.includes("cancel")) return "cancelled";
     if (status.includes("queue") || status.includes("pending")) return "queued";
     if (status.includes("error") || status.includes("fail")) return "failed_retryable";

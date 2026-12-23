@@ -1,5 +1,6 @@
 import { getBoxfoxConfig } from "../../config";
 import { badRequest, conflict } from "../errors";
+import * as v3 from "./boxfox-v3";
 
 type BoxfoxTokenCache = {
     token: string;
@@ -90,6 +91,7 @@ async function authedBoxfoxRequest<T>(path: string, init: RequestInit): Promise<
 
 export async function fetchBoxfoxGeoMetadata() {
     const boxfoxConfig = getBoxfoxConfig();
+    if (boxfoxConfig.useV3) return v3.fetchGeoMetadata(boxfoxConfig);
     const response = await fetch(`${boxfoxConfig.baseUrl}/duureg_list`, {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
@@ -107,14 +109,18 @@ export async function fetchBoxfoxGeoMetadata() {
     };
 }
 
-export async function createBoxfoxOrder(input: {
+export type BoxfoxOrderInput = {
     phone: string;
     horooId: number;
     address: string;
     memo: string;
     remoteId: string;
     products: Array<{ code: string; qty: number }>;
-}) {
+};
+
+export async function createBoxfoxOrder(input: BoxfoxOrderInput): Promise<{ id?: number; sid?: string }> {
+    const config = getBoxfoxConfig();
+    if (config.useV3) return v3.createOrder(config, input);
     return authedBoxfoxRequest<{ id?: number; sid?: string }>("/order_create", {
         method: "POST",
         body: JSON.stringify(input),
@@ -122,6 +128,8 @@ export async function createBoxfoxOrder(input: {
 }
 
 export async function deleteBoxfoxOrder(sid: string) {
+    const config = getBoxfoxConfig();
+    if (config.useV3) return v3.deleteOrder(config, sid);
     return authedBoxfoxRequest<{ deleted?: boolean }>("/order_delete", {
         method: "POST",
         body: JSON.stringify({ sid }),
@@ -129,6 +137,8 @@ export async function deleteBoxfoxOrder(sid: string) {
 }
 
 export async function listBoxfoxOrders() {
+    const config = getBoxfoxConfig();
+    if (config.useV3) return v3.listOrders(config);
     return authedBoxfoxRequest<{ list?: Array<Record<string, unknown>> }>("/order_list", {
         method: "GET",
     });

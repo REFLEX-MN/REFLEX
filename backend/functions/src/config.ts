@@ -92,6 +92,8 @@ export function getBoxfoxConfig() {
             ? Boolean(username && password)
             : asBoolean(explicitEnabled, false),
         baseUrl: asString(process.env.BOXFOX_BASE_URL, "https://boxfox.example.invalid/api/v1").replace(/\/+$/, ""),
+        useV3: process.env.BOXFOX_API_VERSION === "3",
+        storeId: asString(process.env.BOXFOX_STORE_ID),
         username,
         password,
     };
