@@ -41,3 +41,5 @@ jobs:
           npm run build
           npm run lint
           npm test
+      - name: Test supplier preorders on the Firestore emulator
+        run: PATH="$JAVA_HOME_21_X64/bin:$PATH" bash scripts/test-supplier-flow.sh

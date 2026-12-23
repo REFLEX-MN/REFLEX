@@ -7,7 +7,12 @@ struct AdminProductFormView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AdminAppState.self) private var appState
 
-    let product: AdminProduct?
+    @State private var product: AdminProduct?
+    @State private var showImport = false
+    @State private var importLink = ""
+    @State private var cargoText = ""
+    @State private var markupText = ""
+    @State private var isImporting = false
     let onSave: (() -> Void)?
 
     @State private var store: ProductFormStore
@@ -16,7 +21,7 @@ struct AdminProductFormView: View {
     @State private var isShowingColorPicker = false
 
     init(product: AdminProduct?, onSave: (() -> Void)? = nil) {
-        self.product = product
+        _product = State(initialValue: product)
         self.onSave = onSave
         _store = State(initialValue: ProductFormStore(product: product))
     }
@@ -26,44 +31,27 @@ struct AdminProductFormView: View {
     }
 
     var body: some View {
-        @Bindable var store = store
-
         ZStack {
             Color.adminBackground
                 .ignoresSafeArea()
 
             ScrollView {
                 VStack(spacing: Spacing.lg) {
-                    basicInfoSection
-                    colorSection
-                    imageSection
-                    videoSection
-                    categorySection
-                    pricingSection
-                    sizesSection
-                    flagsSection
-                    preorderSection
-                    externalLinkSection
-
-                    if let errorMessage = store.errorMessage {
-                        Text(errorMessage)
-                            .font(.reflexBody(12))
-                            .foregroundColor(.adminRed)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    importToggle
+                    if showImport {
+                        importSection
+                    } else {
+                        productFields
                     }
-
-                    AdminPrimaryButton(
-                        title: isEditing ? "ХАДГАЛАХ" : "НЭМЭХ",
-                        action: { Task { await saveProduct() } },
-                        isLoading: store.isSaving,
-                        isDisabled: !store.draft.isValid
-                    )
+                    formActions
                 }
                 .padding(.horizontal, Spacing.screenPadding)
                 .padding(.vertical, Spacing.md)
                 .padding(.bottom, Spacing.xl)
             }
         }
+        .disabled(isImporting)
+        .interactiveDismissDisabled(isImporting)
         .navigationTitle(isEditing ? "Засах" : "Шинэ бүтээгдэхүүн")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -72,6 +60,7 @@ struct AdminProductFormView: View {
                     dismiss()
                 }
                 .foregroundColor(.adminTextPrimary)
+                .disabled(isImporting)
             }
         }
         .task {
@@ -88,6 +77,151 @@ struct AdminProductFormView: View {
                 AdminColorPickerSheet(store: store)
             }
         }
+    }
+
+    @ViewBuilder
+    private var importToggle: some View {
+        if !isEditing {
+            ToggleRow(title: "Pinduoduo / 1688 / Taobao / Alibaba", isOn: $showImport)
+                .disabled(!showImport && !canStartImport)
+                .onChange(of: showImport) { _, _ in store.errorMessage = nil }
+        }
+    }
+
+    @ViewBuilder
+    private var productFields: some View {
+        basicInfoSection
+        if let product, product.isSupplierManaged {
+            supplierSummary(product)
+        } else {
+            colorSection
+        }
+        imageSection
+        videoSection
+        categorySection
+        if product?.isSupplierManaged != true {
+            pricingSection
+            sizesSection
+        }
+        flagsSection
+        preorderSection
+        externalLinkSection
+    }
+
+    @ViewBuilder
+    private var formActions: some View {
+        if let errorMessage = store.errorMessage {
+            Text(errorMessage)
+                .font(.reflexBody(12))
+                .foregroundColor(.adminRed)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+
+        if !showImport {
+            AdminPrimaryButton(
+                title: isEditing ? "ХАДГАЛАХ" : "НЭМЭХ",
+                action: { Task { await saveProduct() } },
+                isLoading: store.isSaving,
+                isDisabled: !store.draft.isValid
+            )
+        }
+    }
+
+    private var etaFields: some View {
+        HStack(spacing: Spacing.sm) {
+            AdminFormTextField(
+                placeholder: "Доод хоног",
+                text: binding(\.preorderMinDaysText),
+                icon: "calendar",
+                keyboardType: .numberPad
+            )
+
+            AdminFormTextField(
+                placeholder: "Дээд хоног",
+                text: binding(\.preorderMaxDaysText),
+                icon: "calendar",
+                keyboardType: .numberPad
+            )
+        }
+    }
+
+    // Keep an in-progress manual entry safe. Both modes use the same ETA fields.
+    private var canStartImport: Bool {
+        var empty = ProductDraft()
+        empty.preorderMinDaysText = store.draft.preorderMinDaysText
+        empty.preorderMaxDaysText = store.draft.preorderMaxDaysText
+        return selectedPhotos.isEmpty && selectedVideos.isEmpty && store.draft == empty
+    }
+
+    private var importAmounts: (cargo: Int, markup: Int)? {
+        guard let cargo = Int(cargoText), let markup = Int(markupText),
+              (0...100_000_000).contains(cargo), (0...100_000_000).contains(markup) else { return nil }
+        return (cargo, markup)
+    }
+
+    private var importSection: some View {
+        VStack(alignment: .leading, spacing: Spacing.md) {
+            AdminFormTextField(placeholder: "Бүтэн холбоос эсвэл Pinduoduo ID", text: $importLink, keyboardType: .URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            HStack(spacing: Spacing.sm) {
+                AdminFormTextField(placeholder: "Карго (₮)", text: $cargoText, keyboardType: .numberPad)
+                AdminFormTextField(placeholder: "Нэмэх дүн (₮)", text: $markupText, keyboardType: .numberPad)
+            }
+            etaFields
+            Text("Өнгө бүр тусдаа ноорог болно. Нийтлэхийн өмнө барааны мэдээллийг шалгаарай.")
+                .font(.reflexBody(14))
+                .foregroundColor(.adminTextSecondary)
+            AdminPrimaryButton(
+                title: "НООРОГ ҮҮСГЭХ",
+                action: { Task { await importProduct() } },
+                isLoading: isImporting,
+                isDisabled: importLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || importAmounts == nil || store.draft.preorderWindow == nil
+            )
+        }
+    }
+
+    private func importProduct() async {
+        guard !isImporting, let amounts = importAmounts, let eta = store.draft.preorderWindow else { return }
+        isImporting = true
+        store.errorMessage = nil
+        defer { isImporting = false }
+        do {
+            let imported = try await AdminService.shared.importSupplierProduct(
+                link: importLink.trimmingCharacters(in: .whitespacesAndNewlines),
+                cargoMnt: amounts.cargo, markupMnt: amounts.markup,
+                etaMinDays: eta.etaMinDays, etaMaxDays: eta.etaMaxDays
+            )
+            product = imported
+            store.draft = ProductDraft(product: imported)
+            showImport = false
+            // The server saved the drafts even if staff close without publishing.
+            onSave?()
+        } catch {
+            store.errorMessage = error.localizedDescription
+        }
+    }
+
+    private func supplierSummary(_ product: AdminProduct) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            AdminSectionLabel(title: "НИЙЛҮҮЛЭГЧ")
+            Text(([Decimal(product.price).formattedAsMoney] + product.colors).joined(separator: " · "))
+                .font(.reflexBody(17, weight: .medium))
+            ForEach(product.sizes, id: \.self) { size in
+                HStack {
+                    Text(size)
+                    Spacer()
+                    Text("\(product.stock[size] ?? 0) ш")
+                }
+                .font(.reflexBody(14))
+                AdminHairline()
+            }
+            Text("Үнэ болон үлдэгдэл автоматаар шинэчлэгдэнэ.")
+                .font(.reflexBody(14))
+                .foregroundColor(.adminTextSecondary)
+        }
+        .foregroundColor(.adminTextPrimary)
     }
 
     private var imageSection: some View {
@@ -396,7 +530,7 @@ struct AdminProductFormView: View {
         selectedColors: [String],
         onSelect: @escaping (String?) -> Void
     ) -> some View {
-        if !selectedColors.isEmpty {
+        if !selectedColors.isEmpty && product?.isSupplierManaged != true {
             Menu {
                 Button("Бүх өнгө") {
                     onSelect(nil)
@@ -556,30 +690,18 @@ struct AdminProductFormView: View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
             AdminSectionLabel(title: "УРЬДЧИЛСАН ЗАХИАЛГА")
 
-            VStack(spacing: 0) {
-                ToggleRow(title: "Урьдчилсан захиалга", isOn: binding(\.isPreorder))
+            if product?.isSupplierManaged != true {
+                VStack(spacing: 0) {
+                    ToggleRow(title: "Урьдчилсан захиалга", isOn: binding(\.isPreorder))
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: CornerRadius.medium)
+                        .fill(Color.adminSurface)
+                )
             }
-            .background(
-                RoundedRectangle(cornerRadius: CornerRadius.medium)
-                    .fill(Color.adminSurface)
-            )
 
             if store.draft.isPreorder {
-                HStack(spacing: Spacing.sm) {
-                    AdminFormTextField(
-                        placeholder: "Доод хоног",
-                        text: binding(\.preorderMinDaysText),
-                        icon: "calendar",
-                        keyboardType: .numberPad
-                    )
-
-                    AdminFormTextField(
-                        placeholder: "Дээд хоног",
-                        text: binding(\.preorderMaxDaysText),
-                        icon: "calendar",
-                        keyboardType: .numberPad
-                    )
-                }
+                etaFields
 
                 if let window = store.draft.preorderWindow {
                     Text("Төлбөр төлснөөс хойш \(window.etaText)т ирнэ гэж харагдана.")

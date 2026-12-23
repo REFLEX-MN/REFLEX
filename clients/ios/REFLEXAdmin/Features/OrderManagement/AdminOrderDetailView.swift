@@ -2,6 +2,10 @@ import SwiftUI
 import UIKit
 import REFLEXCore
 
+extension AdminOrderFlow {
+    static let receivedInUBTitle = "УБ-Д ХҮЛЭЭЖ АВСАН"
+}
+
 // One job: move the order forward. A single white primary button advances
 // the flow (confirm -> [goods arrived, preorders] -> ship -> deliver); cancel and refund are gray-outline
 // secondary actions behind plain-language confirmations that repeat the
@@ -17,6 +21,8 @@ struct AdminOrderDetailView: View {
     @State private var isRefundSheetPresented = false
     @State private var confirmAction: ConfirmAction?
     @State private var isStatusDialogPresented = false
+    @State private var purchaseLines: [SupplierLine] = []
+    @State private var purchaseLoadFailed = false
 
     init(order: AdminOrder, onStatusChange: (() -> Void)? = nil) {
         self.order = order
@@ -76,6 +82,9 @@ struct AdminOrderDetailView: View {
         }
         .navigationTitle("Захиалга \(orderNumber)")
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: purchaseOrderID) {
+            await loadPurchaseLines()
+        }
         .sheet(isPresented: $isRefundSheetPresented) {
             RefundRequestSheet(
                 order: order,
@@ -104,7 +113,8 @@ struct AdminOrderDetailView: View {
         ) {
             ForEach([OrderStatus.confirmed, .processing, .shipped, .delivered], id: \.self) { status in
                 if status != store.currentStatus {
-                    Button(AdminOrderStatusStyle.label(for: status)) {
+                    Button(status == .processing && order.hasPreorderItems
+                           ? AdminOrderFlow.receivedInUBTitle : AdminOrderStatusStyle.label(for: status)) {
                         // "Delivered" is terminal, so it always goes through
                         // the same confirmation as the primary button.
                         if status == .delivered {
@@ -193,6 +203,7 @@ struct AdminOrderDetailView: View {
             for: store.currentStatus,
             hasPreorderItems: order.hasPreorderItems
         ) else { return nil }
+        if step.status == .processing && order.hasPreorderItems { return (AdminOrderFlow.receivedInUBTitle, step.status) }
         return step.status == .confirmed ? ("ЗАХИАЛГА БАТАЛГААЖУУЛАХ", step.status) : step
     }
 
@@ -262,13 +273,43 @@ struct AdminOrderDetailView: View {
 
     // MARK: - Items
 
+    private var purchaseOrderID: String? {
+        guard order.hasPreorderItems, store.currentStatus == .confirmed, store.currentPaymentStatus == .paid else {
+            return nil
+        }
+        return order.id
+    }
+
+    private func loadPurchaseLines() async {
+        purchaseLines = []
+        purchaseLoadFailed = false
+        guard let id = purchaseOrderID else { return }
+        do {
+            let lines = try await AdminService.shared.fetchSupplierLines(orderId: id)
+            guard !Task.isCancelled, purchaseOrderID == id else { return }
+            purchaseLines = lines
+        } catch {
+            guard !Task.isCancelled, purchaseOrderID == id else { return }
+            purchaseLoadFailed = true
+        }
+    }
+
     private var itemsSection: some View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
             AdminScreenSectionTitle(title: "Бараа")
 
             VStack(spacing: Spacing.sm) {
                 ForEach(order.items) { item in
-                    OrderItemRow(item: item)
+                    OrderItemRow(item: item, purchaseLine: purchaseOrderID == nil ? nil : purchaseLines.first {
+                        $0.productId == item.productId && $0.size == item.size
+                    })
+                }
+                if purchaseOrderID != nil && purchaseLoadFailed {
+                    Button("Нийлүүлэгчийн мэдээллийг дахин ачаалах") {
+                        Task { await loadPurchaseLines() }
+                    }
+                    .font(.reflexBody(14))
+                    .foregroundColor(.adminTextPrimary)
                 }
             }
 
@@ -589,6 +630,23 @@ struct AdminOrderDetailView: View {
 
 struct OrderItemRow: View {
     let item: AdminOrderItem
+    let purchaseLine: SupplierLine?
+
+    private static let suppliers = [
+        "mobile.yangkeduo.com": "Pinduoduo", "detail.1688.com": "1688",
+        "item.taobao.com": "Taobao", "www.alibaba.com": "Alibaba.com"
+    ]
+
+    private func supplierStatus(_ status: String) -> String {
+        switch status {
+        case "manual": "Гараар захиална"
+        case "paid": "Төлсөн"
+        case "shipped": "Ачуулсан"
+        case "awaiting_payment": "төлбөр хүлээж байна"
+        case "review": "захиалгыг шалгана уу"
+        default: "захиалга хийгдэж байна"
+        }
+    }
 
     private var formattedPrice: String {
         Decimal(item.price).formattedAsMoney
@@ -609,6 +667,24 @@ struct OrderItemRow: View {
                 Text("Код: \(item.lineCode)")
                     .font(.reflexBody(16))
                     .foregroundColor(.adminTextSecondary)
+
+                if let line = purchaseLine, let url = URL(string: line.link),
+                   url.scheme == "https", let supplier = Self.suppliers[url.host ?? ""] {
+                    if let status = line.purchaseStatus {
+                        Text(supplierStatus(status) + (line.supplierOrderId.map { " · " + $0 } ?? ""))
+                            .font(.reflexBody(14))
+                            .textSelection(.enabled)
+                    }
+                    Link(destination: url) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(line.label) × \(line.quantity)")
+                            Text("\(supplier) · SKU \(line.skuId) ↗").underline()
+                        }
+                        .font(.reflexBody(14))
+                        .foregroundColor(.adminTextPrimary)
+                    }
+                    .padding(.top, Spacing.xs)
+                }
             }
 
             Spacer()

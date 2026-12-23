@@ -310,7 +310,7 @@ struct AdminOrderRow: View {
                                     .tint(.adminOnAccent)
                                     .controlSize(.small)
                             }
-                            Text(nextStep.title)
+                            Text(nextStep.status == .processing && order.hasPreorderItems ? AdminOrderFlow.receivedInUBTitle : nextStep.title)
                                 .font(.reflexBody(12.5, weight: .bold))
                                 .tracking(1)
                         }

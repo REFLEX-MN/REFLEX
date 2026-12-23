@@ -1,4 +1,7 @@
+import { onDocumentCreated } from "firebase-functions/v2/firestore";
+import { dajiEnabled, directEnabled, pddEnabled, processPurchase, purchaseCollection, syncPurchases } from "./lib/purchasing";
 import { onRequest } from "firebase-functions/v2/https";
+import { defineSecret } from "firebase-functions/params";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import * as logger from "firebase-functions/logger";
 import { functionSecrets, getSalesSheetId, REGION } from "./config";
@@ -16,9 +19,15 @@ import {
     retryFailedBoxfoxDeliveries,
     syncBoxfoxDeliveryStatuses,
     syncBoxfoxMetadataJob,
+    syncSupplierCatalog,
 } from "./routes";
 
 const secrets = Object.values(functionSecrets);
+// Opt in at deployment so demo deployments need no supplier credentials.
+const oneBound = process.env.PINDUODUO_ENABLED === "true" || process.env.ALIBABA_1688_ENABLED === "true";
+const syncSuppliers = oneBound || directEnabled();
+const supplierSecrets = oneBound
+    ? [defineSecret("ONEBOUND_KEY"), defineSecret("ONEBOUND_SECRET")] : [];
 let appPromise: ReturnType<typeof buildApp> | null = null;
 
 function projectId() {
@@ -43,7 +52,7 @@ function getAppPromise() {
 export const api = onRequest({
     region: REGION,
     cors: true,
-    secrets,
+    secrets: [...secrets, ...supplierSecrets],
     // Bumped from the default 256MiB: the catalog endpoints fan out across all
     // products, load each one's image metadata from Cloud Storage, and pull in
     // sharp for image processing. The default OOM-killed the function under
@@ -96,6 +105,28 @@ export const api = onRequest({
 // These jobs mostly wait on providers and Firestore. Fractional CPU needs
 // concurrency one. The API, image renderer and home builder keep a full CPU.
 const scheduledIo = { region: REGION, cpu: 0.25, concurrency: 1 } as const;
+
+const buyerSecrets = dajiEnabled() ? [defineSecret("DAJI_APP_KEY"), defineSecret("DAJI_APP_SECRET")] : [];
+
+export const onSupplierPurchase = onDocumentCreated({
+    document: purchaseCollection + "/{purchaseId}", region: REGION, timeoutSeconds: 120,
+    secrets: [...buyerSecrets, ...(pddEnabled() ? supplierSecrets : []),
+        ...(dajiEnabled() || directEnabled() ? [defineSecret("SUPPLIER_WAREHOUSE_JSON")] : [])],
+}, async (event) => processPurchase(event.params.purchaseId));
+
+export const refreshSupplierCatalog = onSchedule(
+    {
+        ...scheduledIo, schedule: "every 15 minutes", timeoutSeconds: 300,
+        timeZone: "Asia/Ulaanbaatar",
+        secrets: [...supplierSecrets, ...buyerSecrets, functionSecrets.algoliaAppId, functionSecrets.algoliaAdminApiKey],
+    },
+    async () => {
+        if (!syncSuppliers) return;
+        await withJobLease("sync_suppliers", 6 * 60_000, async () => {
+            await Promise.all([syncSupplierCatalog(), syncPurchases()]);
+        });
+    },
+);
 
 // Backup for missed QPay webhooks: the webhook and the app's own status
 // polling (which asks QPay) mark most payments. Every 5 minutes (was 1) to

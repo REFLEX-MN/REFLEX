@@ -164,7 +164,7 @@ const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit
                 invoice_id: `invoice_${generatedIdCounter + 1}`,
                 qr_text: "test-qr-text",
                 qr_image: null,
-                urls: [],
+                urls: [{ name: "Khan bank", link: "khanbank://test-invoice" }],
             }),
         };
     }
@@ -2161,6 +2161,69 @@ describe("order and bootstrap guards", () => {
             expect(checkedQPayInvoiceIds).toEqual(["invoice_failed", "invoice_1"]);
             expect(getStoredDoc("orders", "order_failed")?.data).toMatchObject({ paymentStatus: "awaiting_payment", inventoryReserved: true });
             expect(getStoredDoc("orders", "pickup_expired")?.data).toMatchObject({ status: "cancelled", inventoryReserved: false });
+        }
+    });
+
+    it("holds a paid QPay preorder until staff confirm arrival in Ulaanbaatar, then queues Boxfox once", async () => {
+        vi.stubEnv("BOXFOX_ENABLED", "true");
+        try {
+            setStoredDoc("deliveryMetadata", "boxfox", {
+                duuregList: [{ id: 1, name: "Сүхбаатар" }],
+                horooList: [{ id: 2, duuregId: 1, name: "2" }],
+            });
+            setStoredDoc("products", "preorder", {
+                id: "preorder", name: "Jacket", status: "active", price: 39900,
+                preorder: { etaMinDays: 7, etaMaxDays: 14 },
+                sizes: ["M"], stock: { M: 2 }, images: [],
+                createdAt: nextTimestamp(), updatedAt: nextTimestamp(),
+            });
+            const checkout = await app.inject({
+                method: "POST",
+                url: "/v1/orders/checkout/qpay",
+                headers: { authorization: "Bearer customer-one-token", "idempotency-key": "preorder-checkout" },
+                payload: {
+                    deliveryOption: "delivery",
+                    deliveryAddress: {
+                        id: "address", city: "Улаанбаатар", district: "Сүхбаатар", districtId: 1,
+                        khoroo: "2", horooId: 2, building: "15", apartment: "3",
+                    },
+                    items: [{ productId: "preorder", size: "M", quantity: 1 }],
+                },
+            });
+            expect(checkout.statusCode).toBe(200);
+            const order = checkout.json();
+            expect(order).toMatchObject({
+                paymentStatus: "awaiting_payment",
+                paymentSession: { deepLinks: [{ name: "Khan bank", link: "khanbank://test-invoice" }] },
+                items: [{ preorder: true }],
+            });
+            expect(getStoredDoc("deliveryJobs", order.id)).toBeUndefined();
+
+            markQPayInvoicePaid(order.total);
+            const paid = await app.inject({
+                method: "POST",
+                url: "/v1/webhooks/qpay",
+                headers: { "x-webhook-secret": "qpay-test-secret" },
+                payload: { orderId: order.id, invoice_id: order.paymentSession.invoiceId },
+            });
+            expect(paid.statusCode).toBe(200);
+            expect(checkedQPayInvoiceIds).toContain(order.paymentSession.invoiceId);
+            expect(getStoredDoc("orders", order.id)?.data).toMatchObject({ paymentStatus: "paid", status: "confirmed" });
+            expect(getStoredDoc("products", "preorder")?.data.stock).toEqual({ M: 1 });
+            expect(getStoredDoc("deliveryJobs", order.id)).toBeUndefined();
+
+            const arrived = () => app.inject({
+                method: "PATCH",
+                url: `/v1/admin/orders/${order.id}/status`,
+                headers: { authorization: "Bearer staff-token", "idempotency-key": "preorder-arrived" },
+                payload: { status: "processing" },
+            });
+            expect((await arrived()).statusCode).toBe(200);
+            expect((await arrived()).statusCode).toBe(200);
+            expect(getStoredDoc("deliveryJobs", order.id)?.data).toMatchObject({ provider: "boxfox", status: "queued" });
+            expect(listCollectionDocs("orderEvents").filter((event) => event.data.type === "delivery_job_queued")).toHaveLength(1);
+        } finally {
+            vi.unstubAllEnvs();
         }
     });
 
