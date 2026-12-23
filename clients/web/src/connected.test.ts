@@ -82,3 +82,20 @@ test("connected checkout sends the same retry key and preserves a previously pai
     expect(init.body).toBe(JSON.stringify(body));
   }
 });
+
+test("cancelling a dismissed challenge releases its host and preserves the earlier confirmation", async () => {
+  const remove = vi.fn();
+  vi.stubGlobal("document",{createElement:() => ({appendChild:vi.fn(),remove})});
+  const element = document.createElement("div");
+  const api = connected();
+  const confirm = vi.fn();
+  send.mockResolvedValueOnce({confirm}).mockReturnValueOnce(new Promise(() => {}));
+  const verify = await api.sendCode("99112233",element);
+  const attempt = new AbortController();
+  const resend = api.sendCode("99112233",element,attempt.signal);
+  attempt.abort();
+  await expect(resend).rejects.toMatchObject({name:"AbortError"});
+  expect(remove).toHaveBeenCalledTimes(2);
+  await verify("123456");
+  expect(confirm).toHaveBeenCalledWith("123456");
+});

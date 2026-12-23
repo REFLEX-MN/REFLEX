@@ -149,3 +149,9 @@
   .phone-buy button:last-child { grid-column:1/-1; text-decoration:underline; min-height:44px }
   body:has(.phone-buy) { --bar:calc(102px + env(safe-area-inset-bottom)) }
 }
+
+/* Keep focused fields at Safari's non-zooming size in landscape too. */
+@media (pointer:coarse) {
+  body :is(input:not([type=checkbox],[type=radio],[type=range]), textarea, select),
+  .mast form input[type=search] { font-size:16px }
+}

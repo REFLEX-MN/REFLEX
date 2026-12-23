@@ -18,7 +18,7 @@ export type Catalog = { products: CatalogProduct[]; categories: Category[]; camp
 export interface StoreApi {
   demo: boolean;
   watchUser: (fn: (uid: string | null) => void) => () => void;
-  sendCode: (phone: string, element: HTMLElement) => Promise<(code: string) => Promise<void>>;
+  sendCode: (phone: string, element: HTMLElement, signal?: AbortSignal) => Promise<(code: string) => Promise<void>>;
   signOut: () => Promise<void>;
   catalog: () => Promise<Catalog>;
   similar?: (id: string) => Promise<string[]>;

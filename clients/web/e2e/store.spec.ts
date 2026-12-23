@@ -231,3 +231,36 @@ test("repair a legacy delivery address before payment without duplicating it", a
   await expect(pay).toBeEnabled();
   await expect(page.getByRole("radio")).toHaveCount(1);
 });
+
+test("a late checkout keeps the current page, new basket items and favorites", async ({page}) => {
+  await page.goto("/product/18");
+  await page.getByText("Сагсанд нэмэх").click();
+  await page.getByRole("link",{name:"Сагс (1)"}).click();
+  await page.getByText("Худалдан авах").click();
+  await signIn(page);
+  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  // Hold the demo mutation at its asynchronous checkout-key step.
+  await page.evaluate(() => {
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    crypto.subtle.digest = async (algorithm, data) => {
+      await new Promise<void>(resolve => window.addEventListener("resume-checkout", () => resolve(), {once:true}));
+      return digest(algorithm,data);
+    };
+  });
+  await page.getByText("QPay-аар төлөх").click();
+  await expect(page.getByText("Захиалга үүсгэж байна…")).toBeVisible();
+  await page.getByRole("link",{name:"REFLEX"}).click();
+  await page.getByRole("link",{name:"Shell хүрэм",exact:true}).click();
+  await page.getByRole("button",{name:"Хадгалах",exact:true}).click();
+  await page.getByRole("button",{name:"M",exact:true}).click();
+  await page.getByText("Сагсанд нэмэх").click();
+  await page.evaluate(() => window.dispatchEvent(new Event("resume-checkout")));
+  await expect.poll(() => page.evaluate(() => {
+    const uid = localStorage.getItem("reflex.demo.v1");
+    return !!JSON.parse(localStorage.getItem("reflex:demo:basket:" + uid) ?? "{}").pending;
+  })).toBe(true);
+  await expect(page).toHaveURL(/\/product\/30$/);
+  await page.reload();
+  await expect(page.getByRole("link",{name:"Сагс (2)"})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Хадгалснаас хасах"})).toBeVisible();
+});

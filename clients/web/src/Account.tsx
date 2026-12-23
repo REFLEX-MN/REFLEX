@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import type { Address, UserProfile } from "@reflex/contracts";
@@ -13,9 +13,12 @@ export function LoginForm() {
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
   const [confirmation, setConfirmation] = useState<{confirm:(code:string) => Promise<void>}>();
+  const attempt = useRef<AbortController | null>(null);
+  useEffect(() => () => attempt.current?.abort(), []);
   const send = useMutation({
-    mutationFn: () => api.sendCode(phone, captcha.current!),
-    onSuccess: confirm => {
+    mutationFn: (signal:AbortSignal) => api.sendCode(phone, captcha.current!, signal),
+    onSuccess: (confirm,signal) => {
+      if (signal.aborted) return;
       setConfirmation({confirm});
       setCode("");
     },
@@ -23,12 +26,22 @@ export function LoginForm() {
   const verify = useMutation({
     mutationFn: () => confirmation!.confirm(code),
   });
+  function requestCode() {
+    attempt.current = new AbortController();
+    send.mutate(attempt.current.signal);
+  }
+  function cancelSend() {
+    attempt.current?.abort();
+    send.reset();
+  }
   const pending = send.isPending || verify.isPending;
   return <form className="customer-form" onSubmit={event => {
     event.preventDefault();
-    if (pending) return;
-    if (confirmation) verify.mutate();
-    else send.mutate();
+    if (verify.isPending) return;
+    if (confirmation) {
+      cancelSend();
+      verify.mutate();
+    } else if (!send.isPending) requestCode();
   }}>
     <h2>Нэвтрэх</h2>
     {api.demo ? <p className="muted">Туршилтын горим. 8 оронтой жишээ дугаар ашиглана уу. Мессеж илгээхгүй.</p>
@@ -36,9 +49,9 @@ export function LoginForm() {
     {confirmation ? <>
       <div className="customer-actions">
         +976 {phone}
-        <button type="button" disabled={pending} onClick={() => {
+        <button type="button" disabled={verify.isPending} onClick={() => {
           setConfirmation(undefined);
-          send.reset();
+          cancelSend();
           verify.reset();
           setCode("");
         }}>Дугаар солих</button>
@@ -49,10 +62,10 @@ export function LoginForm() {
       </label>
       {api.demo && <b>Туршилтын код 123456</b>}
       {verify.isError && <span className="error" role="alert">Код буруу эсвэл хугацаа дууссан байна.</span>}
-      <button className="primary" disabled={pending}>Нэвтрэх</button>
+      <button className="primary" disabled={verify.isPending}>Нэвтрэх</button>
       <button type="button" disabled={pending} onClick={() => {
         verify.reset();
-        send.mutate();
+        requestCode();
       }}>Код дахин авах</button>
     </> : <>
       <label>Утасны дугаар
@@ -63,6 +76,7 @@ export function LoginForm() {
       </label>
       <button className="primary" disabled={pending}>Код авах</button>
     </>}
+    {send.isPending && <button type="button" onClick={cancelSend}>Код авахыг цуцлах</button>}
     {send.isError && <span className="error" role="alert">Код авахад алдаа гарлаа. Дахин оролдоно уу.</span>}
     <div ref={captcha} />
   </form>;

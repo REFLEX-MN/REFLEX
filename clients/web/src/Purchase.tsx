@@ -175,18 +175,24 @@ export function CheckoutPage() {
     retry: false,
   });
   const order = useMutation({
-    mutationFn: async (data: Checkout) => api.checkout(data, await checkoutKey(user!.id, data)),
-    onError: error => {
-      // Only discard the retry key if the server explicitly closed the invoice.
-      if (error instanceof RequestError && error.code === "checkout_recovery_required") {
+    mutationFn: async (data: Checkout) => {
+      const key = await checkoutKey(user!.id, data);
+      const clearAttempt = () => {
+        if (sessionStorage.getItem("checkout-key") !== key) return;
         sessionStorage.removeItem("checkout-key");
+        sessionStorage.removeItem("checkout-signature");
+      };
+      try {
+        const result = await api.checkout(data,key);
+        clearAttempt();
+        return result;
+      } catch (error) {
+        if (error instanceof RequestError && error.code === "checkout_recovery_required") clearAttempt();
+        throw error;
       }
     },
     onSuccess: (result,request) => {
-      sessionStorage.removeItem("checkout-key");
-      sessionStorage.removeItem("checkout-signature");
       if (!direct) trackCheckout(result.id, result.createdAt, request.items);
-      navigate("/orders/" + encodeURIComponent(result.id), { replace: true });
       void refresh();
     },
   });
@@ -240,7 +246,10 @@ export function CheckoutPage() {
         {order.error instanceof RequestError && order.error.orderId &&
           <Link className="secondary" to={"/orders/" + encodeURIComponent(order.error.orderId)}>Өмнөх захиалгыг харах</Link>}
         <button className="primary" disabled={(order.error instanceof RequestError && order.error.code === "earlier_order_paid") || !quote.data || quote.isError || quote.isFetching || order.isPending || save.isPending || (delivery && (!address?.districtId || !address.horooId || !!editing))}
-          onClick={() => order.mutate({ ...request, deliveryAddress: delivery ? address : null, couponIds: applied, notes: notes.trim() || null })}>
+          onClick={() => order.mutate({ ...request, deliveryAddress: delivery ? address : null, couponIds: applied, notes: notes.trim() || null }, {
+            // Per-call callbacks run only while this checkout is still mounted.
+            onSuccess: result => navigate("/orders/" + encodeURIComponent(result.id), {replace:true}),
+          })}>
           {order.isPending ? "Захиалга үүсгэж байна…" : "QPay-аар төлөх"}
         </button>
         {api.demo ? <p className="muted">Туршилтын захиалга. Мөнгө шилжихгүй.</p>

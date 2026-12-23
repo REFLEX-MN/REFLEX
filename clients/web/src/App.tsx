@@ -65,10 +65,12 @@ function Shell({api, uid, storageKey, pendingCoupon}: SessionProps) {
   const phone = usePhone();
   const client = useQueryClient();
   const [basket, setBasket] = useState(() => readBasket(storageKey));
+  const latestBasket = useRef(basket);
   const [signIn, showSignIn] = useState(false);
   const [message, notify] = useState("");
   const {pathname} = useLocation();
   const save = useCallback((next: typeof basket) => {
+    latestBasket.current = next;
     setBasket(next);
     try { localStorage.setItem(storageKey, JSON.stringify(next)); }
     catch { notify("Браузерт хадгалах боломжгүй байна."); }
@@ -118,7 +120,11 @@ function Shell({api, uid, storageKey, pendingCoupon}: SessionProps) {
     return () => clearTimeout(timer);
   }, [message]);
   useEffect(() => {
-    const sync = (event: StorageEvent) => { if (event.key === storageKey) setBasket(readBasket(storageKey)); };
+    const sync = (event: StorageEvent) => {
+      if (event.key !== storageKey) return;
+      latestBasket.current = readBasket(storageKey);
+      setBasket(latestBasket.current);
+    };
     window.addEventListener("storage",sync);
     return () => window.removeEventListener("storage",sync);
   }, [storageKey]);
@@ -132,7 +138,12 @@ function Shell({api, uid, storageKey, pendingCoupon}: SessionProps) {
     api, phone, searchKey:storageKey + ":search", ...catalog.data, user:profile.data ?? null, coupons:coupons.data ?? [], ...basket,
     login:() => showSignIn(true), loginForCoupon:id => { pendingCoupon.current = id; showSignIn(true); }, notify, refresh:() => client.invalidateQueries(),
     setCart:cart => save(changeCart(basket,cart)),
-    trackCheckout:(id,createdAt,items) => save(changeCart({...basket,pending:{id,createdAt,items}}, basket.cart)),
+    trackCheckout:(id,createdAt,items) => {
+      // Checkout can finish after the shopper leaves the page and changes their basket.
+      const current = latestBasket.current;
+      if (current.pending && Date.parse(current.pending.createdAt) > Date.parse(createdAt)) return;
+      save(changeCart({...current,pending:{id,createdAt,items}}, current.cart));
+    },
     toggle:id => {
       const f = basket.favorites;
       save({...basket, favorites:f.includes(id) ? f.filter(i => i !== id) : [...f,id]});

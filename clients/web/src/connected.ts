@@ -61,16 +61,24 @@ export function connected(): StoreApi {
   return {
     demo: false,
     watchUser: fn => onAuthStateChanged(auth, user => fn(user?.uid ?? null)),
-    async sendCode(phone, element) {
+    async sendCode(phone, element, signal) {
+      signal?.throwIfAborted();
       // Invisible reCAPTCHA keeps its host marked as rendered even after clear().
       const host = document.createElement("div");
       element.appendChild(host);
       let verifier: RecaptchaVerifier | undefined;
+      // Closing an invisible challenge can leave Firebase's promise pending indefinitely.
+      let onAbort: () => void;
+      const cancelled = new Promise<never>((_,reject) => {
+        onAbort = () => reject(signal?.reason);
+        signal?.addEventListener("abort",onAbort,{once:true});
+      });
       try {
         verifier = new RecaptchaVerifier(auth, host, { size: "invisible" });
-        const otp = await signInWithPhoneNumber(auth, "+976" + phone, verifier);
+        const otp = await Promise.race([signInWithPhoneNumber(auth, "+976" + phone, verifier), cancelled]);
         return async code => { await otp.confirm(code); };
       } finally {
+        signal?.removeEventListener("abort",onAbort!);
         host.remove();
         verifier?.clear();
       }
