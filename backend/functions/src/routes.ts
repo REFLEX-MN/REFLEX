@@ -4241,7 +4241,7 @@ async function syncSoldCount(orderId: string) {
 async function finalizePaidOrder(
     orderId: string,
     paidAmount: number | null,
-    options: { allowMissingAmount?: boolean; cancelOrder?: boolean } = {},
+    options: { allowMissingAmount?: boolean; cancelOrder?: boolean; expectedInvoiceId?: string } = {},
 ) {
     const orderRef = db.collection(COLLECTIONS.orders).doc(orderId);
     const paymentRef = db.collection(COLLECTIONS.payments).doc(orderId);
@@ -4252,6 +4252,9 @@ async function finalizePaidOrder(
         }
 
         const orderData = orderSnapshot.data() || {};
+        if (options.expectedInvoiceId && orderData.paymentSession?.invoiceId !== options.expectedInvoiceId) {
+            conflict("checkout_state_changed", "QPay invoice changed during settlement");
+        }
         if (options.cancelOrder && hasDispatchedInventory(orderData)) {
             conflict("order_dispatched", "Dispatched goods require a return before cancellation");
         }
@@ -4543,6 +4546,27 @@ function finishQPayClosure(orderId: string, reason: string) {
 // QPay invoices have no expiry. Check, delete, then check again before
 // releasing stock because a payment can land during the delete. Persist the
 // delete so the next status poll or reconciliation can finish a failed recheck.
+async function closeQPayInvoice(current: FirebaseFirestore.DocumentSnapshot, invoiceId: string, missingInvoiceIsClosed: boolean) {
+    const first = await checkQPayInvoiceState(invoiceId);
+    if (first.missing && !missingInvoiceIsClosed && !current.get("qpayInvoiceDeletedAt")) {
+        serviceUnavailable(QPAY_INVOICE_NOT_FOUND, `QPay does not know invoice ${invoiceId}`);
+    }
+    if (first.isPaid || first.missing) return first;
+
+    await cancelQPayInvoice(invoiceId);
+    await db.runTransaction(async (transaction) => {
+        const latest = await transaction.get(current.ref);
+        if (latest.data()?.paymentSession?.invoiceId !== invoiceId) {
+            conflict("checkout_state_changed", "QPay invoice changed during closure");
+        }
+        transaction.set(current.ref, {
+            qpayInvoiceDeletedAt: new Date().toISOString(),
+            updatedAt: serverTimestamp(),
+        }, { merge: true });
+    });
+    return checkQPayInvoiceState(invoiceId);
+}
+
 async function closeUnpaidQPayOrder(
     orderId: string,
     options: { actorUid: string; reason: string; missingInvoiceIsClosed: boolean },
@@ -4553,20 +4577,9 @@ async function closeUnpaidQPayOrder(
     if (!invoiceId) {
         conflict("qpay_invoice_missing", "QPay invoice is missing");
     }
-    const first = await checkQPayInvoiceState(invoiceId);
-    if (first.missing && !options.missingInvoiceIsClosed && !current.get("qpayInvoiceDeletedAt")) {
-        serviceUnavailable(QPAY_INVOICE_NOT_FOUND, `QPay does not know invoice ${invoiceId}`);
-    }
-    if (first.isPaid) {
-        return { outcome: "paid", order: await finalizePaidOrder(orderId, first.paidAmount) };
-    }
-    if (!first.missing) {
-        await cancelQPayInvoice(invoiceId);
-        await orderRef.set({ qpayInvoiceDeletedAt: new Date().toISOString(), updatedAt: serverTimestamp() }, { merge: true });
-        const second = await checkQPayInvoiceState(invoiceId);
-        if (second.isPaid) {
-            return { outcome: "paid", order: await finalizePaidOrder(orderId, second.paidAmount) };
-        }
+    const payment = await closeQPayInvoice(current, invoiceId, options.missingInvoiceIsClosed);
+    if (payment.isPaid) {
+        return { outcome: "paid", order: await finalizePaidOrder(orderId, payment.paidAmount, { expectedInvoiceId: invoiceId }) };
     }
 
     await expireUnpaidOrder(orderId, invoiceId);
@@ -7759,6 +7772,30 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 }
             }
 
+            let closedInvoiceId: string | undefined;
+            const cancellingUnpaidQPay = body.status === "cancelled" && snapshot.get("paymentMethod") === "qpay"
+                && !["paid", "refunded"].includes(asString(snapshot.get("paymentStatus")));
+            if (cancellingUnpaidQPay) {
+                if (hasDispatchedInventory(snapshot.data() || {})) {
+                    conflict("order_dispatched", "Dispatched goods require a return before cancellation");
+                }
+                const invoiceId = asString(snapshot.data()?.paymentSession?.invoiceId);
+                if (invoiceId) {
+                    const payment = await closeQPayInvoice(snapshot, invoiceId, true);
+                    if (payment.isPaid) {
+                        const settled = await finalizePaidOrder(orderId, payment.paidAmount, {
+                            cancelOrder: true,
+                            expectedInvoiceId: invoiceId,
+                        });
+                        if (settled.paymentStatus !== "paid") {
+                            conflict("payment_amount_mismatch", "Paid amount does not cover the order total");
+                        }
+                    } else {
+                        closedInvoiceId = invoiceId;
+                    }
+                }
+            }
+
             const paymentRef = db.collection(COLLECTIONS.payments).doc(orderId);
             const transition = await db.runTransaction(async (transaction) => {
                 const current = await transaction.get(ref);
@@ -7781,7 +7818,15 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 if (body.paymentStatus === "paid" && currentPaymentStatus !== "paid") {
                     conflict("payment_status_changed", "Payment changed during the status update; retry after refreshing the order");
                 }
-                const nextPaymentStatus = body.paymentStatus || currentPaymentStatus;
+                const closeUnpaid = body.status === "cancelled" && orderData.paymentMethod === "qpay"
+                    && currentPaymentStatus !== "paid" && currentPaymentStatus !== "refunded";
+                const invoiceId = asString(orderData.paymentSession?.invoiceId);
+                if (closeUnpaid && invoiceId && invoiceId !== closedInvoiceId) {
+                    conflict("checkout_state_changed", "QPay invoice changed during cancellation");
+                }
+                const nextPaymentStatus = closeUnpaid
+                    ? (body.paymentStatus === "failed" ? "failed" : "expired")
+                    : body.paymentStatus || currentPaymentStatus;
                 if (
                     asString(orderData.paymentMethod) === "qpay"
                     && nextPaymentStatus !== "paid"
@@ -7796,7 +7841,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                     ...deletedCustomerOrderDataPatch(orderData.userId, body.status),
                     updatedAt: serverTimestamp(),
                 };
-                if (body.paymentStatus && orderData.paymentSession) {
+                if ((body.paymentStatus || closeUnpaid) && orderData.paymentSession) {
                     orderUpdate.paymentSession = {
                         ...orderData.paymentSession,
                         status: nextPaymentStatus,
@@ -7816,9 +7861,9 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                     coupons.release();
                 }
                 transaction.set(ref, orderUpdate, { merge: true });
-                if (body.paymentStatus) {
+                if (body.paymentStatus || closeUnpaid) {
                     transaction.set(paymentRef, {
-                        status: body.paymentStatus,
+                        status: nextPaymentStatus,
                         updatedAt: serverTimestamp(),
                     }, { merge: true });
                 }
@@ -8604,6 +8649,34 @@ async function nextQPayBatch(query: FirebaseFirestore.Query, queue: string, limi
 }
 
 export async function reconcilePendingPayments(limit = 100) {
+    // Expire local holds before a slow provider or a legacy invoice backlog
+    // can exhaust the scheduled invocation's time budget.
+    const pickupSnapshot = await db.collection(COLLECTIONS.orders)
+        .where("paymentMethod", "==", "pickup")
+        .where("paymentStatus", "==", "pending")
+        .orderBy("createdAt", "asc")
+        .limit(limit)
+        .get();
+
+    let finalized = 0;
+    let expired = 0;
+    const pickupHoldMs = 24 * 60 * 60 * 1000;
+    for (const doc of pickupSnapshot.docs) {
+        try {
+            const order = mapOrder(doc.id, doc.data() || {});
+            if (Date.now() - new Date(order.createdAt).getTime() >= pickupHoldMs) {
+                await expireUnpaidOrder(order.id);
+                expired += 1;
+            }
+        } catch (error) {
+            logger.error("payments.reconciliation.order_failed", {
+                orderId: doc.id,
+                paymentMethod: "pickup",
+                error: error instanceof Error ? error.message : String(error),
+            });
+        }
+    }
+
     const active = db.collection(COLLECTIONS.orders)
         .where("paymentMethod", "==", "qpay")
         .where("paymentStatus", "in", ["pending", "awaiting_payment"])
@@ -8618,15 +8691,6 @@ export async function reconcilePendingPayments(limit = 100) {
         nextQPayBatch(active, "active", limit),
         nextQPayBatch(unsettled, "unsettled", limit),
     ]);
-    const pickupSnapshot = await db.collection(COLLECTIONS.orders)
-        .where("paymentMethod", "==", "pickup")
-        .where("paymentStatus", "==", "pending")
-        .orderBy("createdAt", "asc")
-        .limit(limit)
-        .get();
-
-    let finalized = 0;
-    let expired = 0;
     for (const doc of [...activeOrders, ...unsettledOrders]) {
         try {
             const order = mapOrder(doc.id, doc.data() || {});
@@ -8656,23 +8720,6 @@ export async function reconcilePendingPayments(limit = 100) {
             logger.error("payments.reconciliation.order_failed", {
                 orderId: doc.id,
                 paymentMethod: "qpay",
-                error: error instanceof Error ? error.message : String(error),
-            });
-        }
-    }
-
-    const pickupHoldMs = 24 * 60 * 60 * 1000;
-    for (const doc of pickupSnapshot.docs) {
-        try {
-            const order = mapOrder(doc.id, doc.data() || {});
-            if (Date.now() - new Date(order.createdAt).getTime() >= pickupHoldMs) {
-                await expireUnpaidOrder(order.id);
-                expired += 1;
-            }
-        } catch (error) {
-            logger.error("payments.reconciliation.order_failed", {
-                orderId: doc.id,
-                paymentMethod: "pickup",
                 error: error instanceof Error ? error.message : String(error),
             });
         }

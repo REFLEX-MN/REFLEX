@@ -6,9 +6,11 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -49,6 +51,65 @@ class QPayPaymentViewModelTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    private fun pendingPayment(source: QPayDataSource): QPayPaymentViewModel {
+        val store = CheckoutSessionStore().apply {
+            setPendingSession(orderId = "order", invoice = QPayInvoice(invoiceId = "inv", qrText = "qr"),
+                amount = 25000L, itemCount = 1)
+        }
+        return QPayPaymentViewModel(
+            SavedStateHandle(mapOf("orderId" to "order")), source, mockk(relaxed = true),
+            store, mockk(relaxed = true)
+        )
+    }
+
+    private val pendingStatus = QPayCheckoutStatus(
+        orderId = "order", status = "pending", paymentStatus = "awaiting_payment",
+        isPaid = false, invoiceId = "inv", sessionState = "awaiting_payment"
+    )
+
+    @Test
+    fun `resume replaces a poll that failed during the foreground check`() = runTest(dispatcher) {
+        val source = mockk<QPayDataSource>()
+        val failPoll = CompletableDeferred<Unit>()
+        val finishCheck = CompletableDeferred<Unit>()
+        every { source.pollCheckoutStatus("order") } returns flow<QPayCheckoutStatus> {
+            failPoll.await()
+            error("offline")
+        } andThen flowOf(pendingStatus.copy(isPaid = true, paymentStatus = "paid", status = "confirmed"))
+        coEvery { source.getCheckoutStatus("order") } coAnswers { finishCheck.await(); pendingStatus }
+        val viewModel = pendingPayment(source)
+        runCurrent()
+        viewModel.onAppResumed()
+        runCurrent()
+        failPoll.complete(Unit)
+        runCurrent()
+        assertTrue(viewModel.uiState.value.statusUnknown)
+        finishCheck.complete(Unit)
+        runCurrent()
+        verify(exactly = 2) { source.pollCheckoutStatus("order") }
+        assertTrue(viewModel.uiState.value.isPaid)
+    }
+
+    @Test
+    fun `pending retry after failed cancel restores the countdown`() = runTest(dispatcher) {
+        val source = mockk<QPayDataSource>()
+        every { source.pollCheckoutStatus("order") } returns emptyFlow()
+        coEvery { source.cancelCheckout("order") } throws IllegalStateException("offline")
+        coEvery { source.getCheckoutStatus("order") } returns pendingStatus
+        val viewModel = pendingPayment(source)
+        runCurrent()
+        viewModel.cancel()
+        runCurrent()
+        assertTrue(viewModel.uiState.value.statusUnknown)
+        viewModel.retryStatusCheck()
+        runCurrent()
+        val remaining = viewModel.uiState.value.remainingSeconds
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(remaining - 10, viewModel.uiState.value.remainingSeconds)
+        verify(exactly = 2) { source.pollCheckoutStatus("order") }
     }
 
     @Test

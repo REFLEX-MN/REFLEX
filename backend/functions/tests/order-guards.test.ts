@@ -4066,6 +4066,77 @@ describe("order and bootstrap guards", () => {
             return seedReleaseOrder(orderId, { status: "pending", paymentStatus: "awaiting_payment", ...overrides });
         }
 
+        it("expires pickup holds before waiting for QPay", async () => {
+            const { reconcilePendingPayments } = await import("../src/routes");
+            const pickup = seedOpenOrder("old_pickup", {
+                paymentMethod: "pickup", paymentStatus: "pending", paymentSession: null, createdAt: "2020-01-01T00:00:00Z",
+            });
+            seedOpenOrder("slow_qpay");
+            const gate = holdQPayCall("/payment/check");
+            const run = reconcilePendingPayments();
+            try {
+                await gate.reached;
+                expect(getStoredDoc("orders", pickup.orderId)?.data.inventoryReserved).toBe(false);
+                expect(getStoredDoc("products", pickup.productId)?.data.stock).toEqual({ M: 4 });
+            } finally {
+                gate.release();
+                await run;
+            }
+        });
+
+        function staffCancel(orderId: string, key: string, paymentStatus?: string) {
+            return app.inject({
+                method: "PATCH",
+                url: `/v1/admin/orders/${orderId}/status`,
+                headers: { authorization: "Bearer admin-token", "idempotency-key": key },
+                payload: { status: "cancelled", paymentStatus },
+            });
+        }
+
+        it("keeps stock reserved until staff cancellation closes a failed QPay invoice", async () => {
+            const { orderId, productId, invoiceId } = seedOpenOrder("cancel_failed", { paymentStatus: "failed" });
+            failedDeleteInvoiceIds.add(invoiceId);
+            const failed = await staffCancel(orderId, "staff-cancel-fail", "expired");
+            expect(failed.statusCode).toBeGreaterThanOrEqual(500);
+            expect(getStoredDoc("orders", orderId)?.data.inventoryReserved).toBe(true);
+            expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 3 });
+
+            failedDeleteInvoiceIds.clear();
+            const retry = await staffCancel(orderId, "staff-cancel-retry", "expired");
+            expect(retry.statusCode).toBe(200);
+            expect(deletedQPayInvoiceIds).toEqual([invoiceId]);
+            expect(checkedQPayInvoiceIds).toEqual([invoiceId, invoiceId, invoiceId]);
+            expect(getStoredDoc("orders", orderId)?.data).toMatchObject({
+                status: "cancelled", paymentStatus: "expired", inventoryReserved: false,
+            });
+            expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 4 });
+        });
+
+        it("sends payment during staff cancellation to refund review once", async () => {
+            const { orderId, productId, invoiceId } = seedOpenOrder("cancel_paid");
+            paidDuringDeleteInvoiceIds.add(invoiceId);
+            expect((await staffCancel(orderId, "cancel-paid")).statusCode).toBe(200);
+            expect((await staffCancel(orderId, "cancel-paid-again")).statusCode).toBe(200);
+            expect(deletedQPayInvoiceIds).toEqual([invoiceId]);
+            expect(getStoredDoc("orders", orderId)?.data).toMatchObject({
+                status: "cancelled", paymentStatus: "paid", inventoryReserved: false,
+                refundRequest: { amount: 25000, status: "requested" },
+            });
+            expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 4 });
+        });
+
+        it("refuses to release stock for an invoice replaced during staff cancellation", async () => {
+            const { orderId, productId } = seedOpenOrder("cancel_replaced");
+            const gate = holdQPayCall("/payment/check");
+            const response = staffCancel(orderId, "cancel-replaced").then((result) => result);
+            await gate.reached;
+            setStoredDoc("orders", orderId, { paymentSession: { invoiceId: "replacement" } }, { merge: true });
+            gate.release();
+            expect((await response).statusCode).toBe(409);
+            expect(getStoredDoc("orders", orderId)?.data.qpayInvoiceDeletedAt).toBeUndefined();
+            expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 3 });
+        });
+
         function expiredSession(invoiceId: string) {
             return {
                 provider: "qpay",
