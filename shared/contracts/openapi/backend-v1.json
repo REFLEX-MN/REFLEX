@@ -15837,7 +15837,8 @@
                   "amount": {
                     "type": "integer",
                     "minimum": 0,
-                    "nullable": true
+                    "nullable": true,
+                    "description": "Required to create a refund. Enter a positive whole amount no greater than the order total. Omit only when updating an existing request's reference."
                   },
                   "externalReference": {
                     "type": "string",

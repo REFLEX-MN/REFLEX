@@ -447,6 +447,13 @@ class QPayPaymentViewModelTest {
         assertNull(viewModel.uiState.value.completionResult)
         assertNotNull(checkoutSessionStore.pendingSession.value)
 
+        coEvery { qpayDataSource.getCheckoutStatus("order-retry") } throws IllegalStateException("offline")
+        viewModel.retryStatusCheck()
+        advanceUntilIdle()
+        assertEquals("disk full", viewModel.uiState.value.error)
+        assertEquals(false, viewModel.uiState.value.isPolling)
+        assertNull(viewModel.uiState.value.completionResult)
+
         viewModel.retryFinalizeOrder()
         advanceUntilIdle()
 

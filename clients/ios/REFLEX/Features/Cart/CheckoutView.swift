@@ -439,7 +439,7 @@ struct CheckoutView: View {
                 let paid = try await QPayService.shared.recoverExistingPayment(customerId: customerId)
                 guard !Task.isCancelled, key == quoteKey, isCurrentCheckoutCustomer else { return }
                 if let paid {
-                    try completePaidOrder(paid, customerId: customerId, items: cartItems)
+                    try completePaidOrder(paid, customerId: customerId)
                     return
                 }
             } catch QPayError.refundPending(let orderId) {
@@ -458,13 +458,13 @@ struct CheckoutView: View {
         cartQuote = result
     }
 
-    private func completePaidOrder(_ order: Order, customerId: String, items: [CartItem]) throws {
+    private func completePaidOrder(_ order: Order, customerId: String) throws {
         try QPayService.shared.completeCheckout(order: order, customerId: customerId) { cartUpdate in
             try appState.reconcileCart(orderId: order.id, customerId: customerId, after: cartUpdate)
             pendingOrderId = order.id
             paymentAmount = order.total
             placedOrder = order
-            AnalyticsService.trackPurchase(orderId: order.id, total: order.total, items: items)
+            AnalyticsService.trackPurchase(order: order)
             withAnimation(.reflexSpring) {
                 showConfirmation = true
             }
@@ -757,7 +757,7 @@ struct CheckoutView: View {
                           FirebaseConfig.currentUserId == customerId else { return }
                     switch result {
                     case .paid(let order):
-                        try completePaidOrder(order, customerId: customerId, items: itemsSnapshot)
+                        try completePaidOrder(order, customerId: customerId)
                     case .payment(let session):
                         pendingOrderId = session.orderId
                         paymentAmount = session.total

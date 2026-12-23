@@ -274,6 +274,7 @@ final class MockOrderService: AdminOrderServicing, @unchecked Sendable {
     private(set) var createdRefundRequest: AdminRefundRequestInput?
     private(set) var orderListFetchCount = 0
     var beforeReturningOrders: (() async -> Void)?
+    var beforeReturningOrder: (() async -> Void)?
 
     init(orders: [AdminOrder] = []) {
         self.orders = orders
@@ -289,7 +290,9 @@ final class MockOrderService: AdminOrderServicing, @unchecked Sendable {
 
     func fetchOrder(id: String) async throws -> AdminOrder? {
         if let fetchError { throw fetchError }
-        return orders.first(where: { $0.id == id })
+        let snapshot = orders.first(where: { $0.id == id })
+        await beforeReturningOrder?()
+        return snapshot
     }
 
     func updateOrderStatus(orderId: String, status: OrderStatus) async throws {

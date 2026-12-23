@@ -119,11 +119,12 @@ class ShopViewModel @Inject constructor(
         filterState
     ) { catalogProducts, categories, filters ->
         val products = catalogProducts.products
-        val homeCatalog = catalogProducts.homeCatalog
-        val filteredResult = applyFilters(products, homeCatalog, filters)
+        val available = baseProductsForFilters(products, catalogProducts.homeCatalog, filters.categoryId)
+        val filteredResult = applyFilters(available, filters)
         val shopCategories = shopCategories(categories, products)
         ShopCatalogUiState(
             products = products,
+            hasProducts = available.isNotEmpty(),
             filteredProducts = filteredResult.filteredProducts,
             menuRows = menuRows(shopCategories, products),
             visibleFilterSizes = ProductSize.visibleFilterSizes(filteredResult.productsBeforeSize),
@@ -157,8 +158,8 @@ class ShopViewModel @Inject constructor(
             priceFilterActive = catalogState.priceFilterActive,
             favoriteIds = favorites,
             searchHistory = history,
-            isLoading = catalogState.products.isEmpty() && loadState == ProductLoadState.LOADING,
-            loadFailed = catalogState.products.isEmpty() && loadState == ProductLoadState.FAILED
+            isLoading = !catalogState.hasProducts && loadState == ProductLoadState.LOADING,
+            loadFailed = !catalogState.hasProducts && loadState == ProductLoadState.FAILED
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ShopUiState())
 
@@ -299,6 +300,7 @@ class ShopViewModel @Inject constructor(
 
     private data class ShopCatalogUiState(
         val products: List<Product>,
+        val hasProducts: Boolean,
         val filteredProducts: List<Product>,
         val menuRows: List<ShopMenuRow>,
         val visibleFilterSizes: List<ProductSize>,
@@ -323,10 +325,9 @@ class ShopViewModel @Inject constructor(
 
     private fun applyFilters(
         products: List<Product>,
-        homeCatalog: HomeCatalog?,
         filters: FilterState
     ): FilteredProducts {
-        var result = applyPreSizeFilters(products, homeCatalog, filters)
+        var result = applyPreSizeFilters(products, filters)
         val productsBeforeSize = result
 
         // Size filter
@@ -360,10 +361,9 @@ class ShopViewModel @Inject constructor(
 
     private fun applyPreSizeFilters(
         products: List<Product>,
-        homeCatalog: HomeCatalog?,
         filters: FilterState
     ): List<Product> {
-        var result = baseProductsForFilters(products, homeCatalog, filters.categoryId)
+        var result = products
 
         filters.categoryId?.let { catId ->
             result = when (catId) {

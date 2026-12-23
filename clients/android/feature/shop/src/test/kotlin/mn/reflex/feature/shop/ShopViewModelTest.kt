@@ -59,6 +59,31 @@ class ShopViewModelTest {
     }
 
     @Test
+    fun `curated items remain available during a catalog outage even when search filters them out`() = runTest(dispatcher) {
+        val repository = FakeProductRepository(homeCatalog = HomeCatalog(
+            saleProducts = listOf(product(id = "sale", salePrice = 5_000L)),
+            newArrivals = listOf(product(id = "new", isNewArrival = true))
+        ))
+        val viewModel = ShopViewModel(repository, FakeFavoritesRepository(), FakeSearchRepository(), FakeAnalyticsTracker())
+        val job = launch { viewModel.uiState.collect {} }
+        repository.productLoadState.value = ProductLoadState.LOADING
+        viewModel.selectCategory(Category.SALE_ID)
+        advanceUntilIdle()
+        assertEquals(false, viewModel.uiState.value.isLoading)
+        assertEquals("sale", viewModel.uiState.value.filteredProducts.single().id)
+
+        repository.productLoadState.value = ProductLoadState.FAILED
+        viewModel.selectCategory(Category.NEW_ARRIVALS_ID)
+        advanceUntilIdle()
+        assertEquals("new", viewModel.uiState.value.filteredProducts.single().id)
+        viewModel.setSearchQuery("no-match")
+        advanceUntilIdle()
+        assertEquals(emptyList<Product>(), viewModel.uiState.value.filteredProducts)
+        assertEquals(false, viewModel.uiState.value.loadFailed)
+        job.cancel()
+    }
+
+    @Test
     fun `restored filters survive repeated category navigation`() = runTest(dispatcher) {
         val handle = SavedStateHandle()
         val repository = FakeProductRepository(categories = listOf(Category(id = "dresses", name = "Платье")))

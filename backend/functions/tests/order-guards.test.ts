@@ -4106,6 +4106,40 @@ describe("order and bootstrap guards", () => {
             });
         }
 
+        it("keeps the account intact if an expired invoice is only partially paid", async () => {
+            setStoredDoc("users", "customer_one", { role: "customer" });
+            const order = seedOpenOrder("partial", { paymentStatus: "expired", inventoryReserved: false });
+            markQPayInvoicePaid(1000);
+            const response = await app.inject({
+                method: "DELETE", url: "/v1/me", headers: { authorization: "Bearer customer-one-token" },
+            });
+
+            expect(response.statusCode).toBe(409);
+            expect(response.json().code).toBe("order_settlement_pending");
+            expect(getStoredDoc("users", "customer_one")).toBeDefined();
+            expect(getStoredDoc("orders", order.orderId)?.data.userId).toBe("customer_one");
+        });
+
+        it.each(["status", "reconciler"])("releases failed orders with missing invoices after expiry via %s", async (source) => {
+            const order = seedOpenOrder("failed_expiry", { paymentStatus: "failed" });
+            setStoredDoc("orders", order.orderId, { paymentSession: expiredSession(order.invoiceId) }, { merge: true });
+            missingQPayInvoiceIds.add(order.invoiceId);
+            if (source === "status") {
+                const response = await app.inject({
+                    method: "GET", url: `/v1/orders/${order.orderId}/payment-status`,
+                    headers: { authorization: "Bearer customer-one-token" },
+                });
+                expect(response.statusCode).toBe(200);
+            } else {
+                const { reconcilePendingPayments } = await import("../src/routes");
+                await reconcilePendingPayments();
+            }
+            expect(getStoredDoc("orders", order.orderId)?.data).toMatchObject({
+                status: "cancelled", paymentStatus: "expired", inventoryReserved: false,
+            });
+            expect(getStoredDoc("products", order.productId)?.data.stock).toEqual({ M: 4 });
+        });
+
         it("holds stock through a failed expiry delete and honors payment during the retry", async () => {
             const order = seedOpenOrder("expiry_race");
             setStoredDoc("orders", order.orderId, { paymentSession: expiredSession(order.invoiceId) }, { merge: true });

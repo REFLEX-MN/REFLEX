@@ -238,6 +238,23 @@ final class AdminStoreTests: XCTestCase {
         XCTAssertEqual(service.orderListFetchCount, 1)
     }
 
+    @MainActor
+    func testOlderRowResponseCannotUndoNewerListReload() async {
+        let order = makeOrder(status: .confirmed)
+        let service = MockOrderService(orders: [order])
+        let store = OrderListStore(orderService: service)
+        await store.loadIfNeeded()
+        service.beforeReturningOrder = {
+            service.orders = [makeOrder(id: order.id, status: .shipped)]
+            await store.reload()
+        }
+        defer { service.beforeReturningOrder = nil }
+
+        await store.refreshOrder(id: order.id)
+
+        XCTAssertEqual(store.orders.first?.status, .shipped)
+    }
+
     func testOrderAdvanceReloadFailureRequiresRefreshBeforeMoreActions() async {
         let order = makeOrder(status: .confirmed, paymentStatus: .paid)
         let service = MockOrderService(orders: [order])

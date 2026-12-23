@@ -36,6 +36,8 @@ final class OrderListStore {
     // A list request can return an older snapshot after a row change.
     // Record changes while it runs, including nil for deleted orders.
     private var changesDuringReload: [String: AdminOrder?]?
+    private var reloadSequence = 0
+    private var appliedReload = 0
 
     var state: LoadState<[AdminOrder]> = .idle
     var reloadErrorMessage: String?
@@ -108,6 +110,7 @@ final class OrderListStore {
     @discardableResult
     func refreshOrder(id: String) async -> Bool {
         let token = UUID()
+        let listVersion = reloadSequence
         refreshTokens[id] = token
         defer {
             if refreshTokens[id] == token { refreshTokens[id] = nil }
@@ -115,15 +118,16 @@ final class OrderListStore {
         reloadErrorMessage = nil
         do {
             let updated = try await orderService.fetchOrder(id: id)
-            guard refreshTokens[id] == token else { return false }
-            changesDuringReload?.updateValue(updated, forKey: id)
+            guard refreshTokens[id] == token, listVersion >= appliedReload else { return false }
+            // Only overlay a row read started after the list request.
+            if listVersion == reloadSequence { changesDuringReload?.updateValue(updated, forKey: id) }
             guard var rows = state.value else { return state.isLoading }
             rows.removeAll { $0.id == id }
             if let updated { rows.append(updated) }
             state = .loaded(rows)
             return true
         } catch {
-            guard refreshTokens[id] == token else { return false }
+            guard refreshTokens[id] == token, listVersion >= appliedReload else { return false }
             if updatingOrderIds.contains(id) {
                 // The inline action committed. Block another advance from a stale row.
                 state = .failed(error.localizedDescription)
@@ -137,6 +141,7 @@ final class OrderListStore {
 
     func reload() async {
         guard changesDuringReload == nil else { return }
+        reloadSequence += 1
         changesDuringReload = [:]
         defer { changesDuringReload = nil }
         let hadLoadedContent = state.hasValue
@@ -147,6 +152,7 @@ final class OrderListStore {
         do {
             var rows = try await orderService.fetchAllOrders()
             guard state.errorMessage == nil else { return }
+            appliedReload = reloadSequence
             if let changes = changesDuringReload, !changes.isEmpty {
                 rows.removeAll { changes.keys.contains($0.id) }
                 rows.append(contentsOf: changes.values.compactMap { $0 })

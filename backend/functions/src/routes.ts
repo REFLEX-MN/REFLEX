@@ -294,17 +294,16 @@ async function anonymizeOrderDocs(docs: FirebaseFirestore.QueryDocumentSnapshot[
 // away and nobody can ever pay it. Only terminal orders get their phone and
 // address scrubbed, so any order left non-terminal here would keep PII
 // forever.
+function needsSettlementBeforeDeletion(doc: FirebaseFirestore.QueryDocumentSnapshot) {
+    const { status, paymentStatus } = doc.data();
+    return status !== "delivered" && status !== "cancelled"
+        && paymentStatus !== "paid" && paymentStatus !== "refunded";
+}
+
 async function settleOrdersBeforeAccountDeletion(docs: FirebaseFirestore.QueryDocumentSnapshot[]) {
     for (const doc of docs) {
-        const data = doc.data() || {};
-        const status = asString(data.status, "pending");
-        if (status === "delivered" || status === "cancelled") {
-            continue;
-        }
-        const paymentStatus = asString(data.paymentStatus);
-        if (paymentStatus === "paid" || paymentStatus === "refunded") {
-            continue;
-        }
+        if (!needsSettlementBeforeDeletion(doc)) continue;
+        const data = doc.data();
 
         const session = data.paymentSession as Record<string, unknown> | undefined;
         if (asString(data.paymentMethod) === "qpay" && asString(session?.invoiceId)) {
@@ -345,6 +344,11 @@ async function deleteCustomerAccountData(userId: string) {
     // and anonymization scrubs contact data only from terminal orders. The
     // stale pre-settle docs would keep phone/address on just-cancelled orders.
     const settledOrdersSnapshot = await db.collection(COLLECTIONS.orders).where("userId", "==", userId).get();
+    // QPay can report a payment below the order total. In that case the
+    // order stays open and must remain linked to the customer for resolution.
+    if (settledOrdersSnapshot.docs.some(needsSettlementBeforeDeletion)) {
+        conflict("order_settlement_pending", "An unpaid order still needs to be settled before account deletion");
+    }
     await anonymizeOrderDocs(settledOrdersSnapshot.docs, userId);
     await deleteDocumentRefs([
         db.collection(COLLECTIONS.users).doc(userId),
@@ -4523,7 +4527,7 @@ async function checkQPayInvoiceState(invoiceId: string) {
 function qpayClosureReason(orderData: Record<string, unknown>) {
     if (orderData.status === "cancelled" || orderData.status === "delivered") return null;
     if (orderData.paymentStatus === "expired") return "payment_expired";
-    if (!["pending", "awaiting_payment"].includes(asString(orderData.paymentStatus, "pending"))) return null;
+    if (!["pending", "awaiting_payment", "failed"].includes(asString(orderData.paymentStatus, "pending"))) return null;
     if (orderData.qpayInvoiceDeletedAt) return "invoice_already_deleted";
     return isOrderPaymentExpired(orderData) ? "payment_expired" : null;
 }
@@ -8590,11 +8594,11 @@ export async function reconcilePendingPayments(limit = 100) {
         .orderBy("createdAt", "asc")
         .limit(limit)
         .get();
-    // Drain legacy expiries separately so they cannot crowd out active payments.
-    // Closing or refunding each one moves it out of this query.
-    const releasedSnapshot = await db.collection(COLLECTIONS.orders)
+    // Failed invoices can still hold stock. Keep these and legacy expiries
+    // out of the active payment batch and stop fetching them once closed.
+    const unsettledSnapshot = await db.collection(COLLECTIONS.orders)
         .where("paymentMethod", "==", "qpay")
-        .where("paymentStatus", "==", "expired")
+        .where("paymentStatus", "in", ["expired", "failed"])
         .where("status", "==", "pending")
         .limit(limit)
         .get();
@@ -8607,7 +8611,7 @@ export async function reconcilePendingPayments(limit = 100) {
 
     let finalized = 0;
     let expired = 0;
-    for (const doc of [...qpaySnapshot.docs, ...releasedSnapshot.docs]) {
+    for (const doc of [...qpaySnapshot.docs, ...unsettledSnapshot.docs]) {
         try {
             const order = mapOrder(doc.id, doc.data() || {});
             const session = order.paymentSession;
@@ -8658,7 +8662,7 @@ export async function reconcilePendingPayments(limit = 100) {
         }
     }
 
-    return { checked: qpaySnapshot.size + releasedSnapshot.size + pickupSnapshot.size, finalized, expired };
+    return { checked: qpaySnapshot.size + unsettledSnapshot.size + pickupSnapshot.size, finalized, expired };
 }
 
 // Ends timed sales whose saleEndsAt has passed. Runs from the

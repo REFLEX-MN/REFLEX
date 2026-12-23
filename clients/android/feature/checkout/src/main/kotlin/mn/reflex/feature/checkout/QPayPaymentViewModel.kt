@@ -184,7 +184,7 @@ class QPayPaymentViewModel @Inject constructor(
 
     private fun markStatusUnknown() {
         _uiState.update {
-            if (it.isPaid || it.isClosed) it else it.copy(
+            if (it.isPaid || it.isClosed) it.copy(isPolling = false) else it.copy(
                 statusUnknown = true,
                 isPolling = false,
                 error = null
@@ -226,6 +226,10 @@ class QPayPaymentViewModel @Inject constructor(
             return true
         }
 
+        if (_uiState.value.isPaid) {
+            _uiState.update { it.copy(isPolling = false) }
+            return true
+        }
         _uiState.update { it.copy(statusUnknown = false, error = null) }
         return false
     }
@@ -320,7 +324,8 @@ class QPayPaymentViewModel @Inject constructor(
         foregroundCheckJob?.cancel()
         timeoutCheckJob?.cancel()
         foregroundCheckJob = viewModelScope.launch {
-            _uiState.update { it.copy(isPolling = true, error = null) }
+            // A recheck must not hide a paid order's outstanding cart error.
+            _uiState.update { it.copy(isPolling = true, error = if (it.isPaid) it.error else null) }
             checkCheckoutStatus(restartPollingOnPending = true)
         }
     }

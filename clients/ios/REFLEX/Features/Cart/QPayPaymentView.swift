@@ -354,11 +354,7 @@ struct QPayPaymentView: View {
                     orderId: pendingOrderId,
                     invoiceId: invoice.invoiceId
                 )
-                AnalyticsService.trackPurchase(
-                    orderId: pendingOrderId,
-                    total: amount,
-                    items: cartItems
-                )
+                AnalyticsService.trackPurchase(order: order)
 
                 retryOrderFinalization = false
             }
