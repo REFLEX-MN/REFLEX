@@ -8587,21 +8587,37 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
     });
 }
 
+// A provider outage can keep the oldest invoices open indefinitely. Advance
+// through each queue across runs, then wrap to retry orders still outstanding.
+async function nextQPayBatch(query: FirebaseFirestore.Query, queue: string, limit: number) {
+    const cursor = db.collection(COLLECTIONS.opsState).doc(`qpay_cursor_${queue}`);
+    const lastId = asString((await cursor.get()).get("orderId"));
+    const last = lastId ? await db.collection(COLLECTIONS.orders).doc(lastId).get() : null;
+    // A document cursor also breaks ties between identical creation times.
+    const page = query.limit(limit + 1);
+    let result = await (last?.exists ? page.startAfter(last) : page).get();
+    if (last?.exists && result.empty) result = await page.get();
+    const orders = result.docs.slice(0, limit);
+    const nextId = result.size > limit ? orders.at(-1)?.id : null;
+    if (nextId || lastId) await cursor.set({ orderId: nextId ?? null });
+    return orders;
+}
+
 export async function reconcilePendingPayments(limit = 100) {
-    const qpaySnapshot = await db.collection(COLLECTIONS.orders)
+    const active = db.collection(COLLECTIONS.orders)
         .where("paymentMethod", "==", "qpay")
         .where("paymentStatus", "in", ["pending", "awaiting_payment"])
-        .orderBy("createdAt", "asc")
-        .limit(limit)
-        .get();
+        .orderBy("createdAt", "asc");
     // Failed invoices can still hold stock. Keep these and legacy expiries
     // out of the active payment batch and stop fetching them once closed.
-    const unsettledSnapshot = await db.collection(COLLECTIONS.orders)
+    const unsettled = db.collection(COLLECTIONS.orders)
         .where("paymentMethod", "==", "qpay")
         .where("paymentStatus", "in", ["expired", "failed"])
-        .where("status", "==", "pending")
-        .limit(limit)
-        .get();
+        .where("status", "==", "pending");
+    const [activeOrders, unsettledOrders] = await Promise.all([
+        nextQPayBatch(active, "active", limit),
+        nextQPayBatch(unsettled, "unsettled", limit),
+    ]);
     const pickupSnapshot = await db.collection(COLLECTIONS.orders)
         .where("paymentMethod", "==", "pickup")
         .where("paymentStatus", "==", "pending")
@@ -8611,7 +8627,7 @@ export async function reconcilePendingPayments(limit = 100) {
 
     let finalized = 0;
     let expired = 0;
-    for (const doc of [...qpaySnapshot.docs, ...unsettledSnapshot.docs]) {
+    for (const doc of [...activeOrders, ...unsettledOrders]) {
         try {
             const order = mapOrder(doc.id, doc.data() || {});
             const session = order.paymentSession;
@@ -8662,7 +8678,7 @@ export async function reconcilePendingPayments(limit = 100) {
         }
     }
 
-    return { checked: qpaySnapshot.size + unsettledSnapshot.size + pickupSnapshot.size, finalized, expired };
+    return { checked: activeOrders.length + unsettledOrders.length + pickupSnapshot.size, finalized, expired };
 }
 
 // Ends timed sales whose saleEndsAt has passed. Runs from the

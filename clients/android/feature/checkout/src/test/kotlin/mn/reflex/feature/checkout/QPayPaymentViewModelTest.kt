@@ -288,6 +288,15 @@ class QPayPaymentViewModelTest {
                 )
             )
         }
+
+        coEvery { qpayDataSource.getCheckoutStatus("order-failed") } returns QPayCheckoutStatus(
+            orderId = "order-failed", status = "confirmed", paymentStatus = "paid", isPaid = true,
+            invoiceId = invoice.invoiceId, paidAmount = 50000L, sessionState = "paid"
+        )
+        viewModel.onAppResumed()
+        advanceUntilIdle()
+        assertEquals("order-failed", viewModel.uiState.value.completionResult?.orderId)
+        coVerify(exactly = 1) { cartRepository.clearCart() }
     }
 
     @Test

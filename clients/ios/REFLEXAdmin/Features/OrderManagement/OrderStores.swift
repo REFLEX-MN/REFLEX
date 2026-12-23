@@ -110,14 +110,20 @@ final class OrderListStore {
     @discardableResult
     func refreshOrder(id: String) async -> Bool {
         let token = UUID()
-        let listVersion = reloadSequence
+        var listVersion = reloadSequence
         refreshTokens[id] = token
         defer {
             if refreshTokens[id] == token { refreshTokens[id] = nil }
         }
         reloadErrorMessage = nil
         do {
-            let updated = try await orderService.fetchOrder(id: id)
+            var updated = try await orderService.fetchOrder(id: id)
+            // Authentication can delay the row read until after a newer list snapshot.
+            // Recheck that row once instead of guessing which response is fresher.
+            if refreshTokens[id] == token, listVersion < appliedReload {
+                listVersion = reloadSequence
+                updated = try await orderService.fetchOrder(id: id)
+            }
             guard refreshTokens[id] == token, listVersion >= appliedReload else { return false }
             // Only overlay a row read started after the list request.
             if listVersion == reloadSequence { changesDuringReload?.updateValue(updated, forKey: id) }

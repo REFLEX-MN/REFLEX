@@ -84,6 +84,22 @@ class ShopViewModelTest {
     }
 
     @Test
+    fun `an expired cached sale leaves catalog retry available`() = runTest(dispatcher) {
+        val expired = product("sale", salePrice = 5_000L).copy(saleEndsAtMillis = 1L)
+        val repository = FakeProductRepository(homeCatalog = HomeCatalog(saleProducts = listOf(expired)))
+        repository.productLoadState.value = ProductLoadState.FAILED
+        val viewModel = ShopViewModel(repository, FakeFavoritesRepository(), FakeSearchRepository(), FakeAnalyticsTracker())
+        val job = launch { viewModel.uiState.collect {} }
+        viewModel.selectCategory(Category.SALE_ID)
+        advanceUntilIdle()
+        assertEquals(true, viewModel.uiState.value.loadFailed)
+        viewModel.retryCatalog()
+        advanceUntilIdle()
+        assertEquals(false, viewModel.uiState.value.loadFailed)
+        job.cancel()
+    }
+
+    @Test
     fun `restored filters survive repeated category navigation`() = runTest(dispatcher) {
         val handle = SavedStateHandle()
         val repository = FakeProductRepository(categories = listOf(Category(id = "dresses", name = "Платье")))

@@ -346,11 +346,13 @@ function listCollectionDocs(collection: string) {
 function makeQuery(collection: string, state?: {
     filters?: Array<{ field: string; op: string; value: unknown }>;
     limit?: number;
+    afterId?: string;
     orderBy?: { field: string; direction: "asc" | "desc" };
 }) {
     const nextState = {
         filters: state?.filters || [],
         limit: state?.limit,
+        afterId: state?.afterId,
         orderBy: state?.orderBy,
     };
 
@@ -362,6 +364,9 @@ function makeQuery(collection: string, state?: {
                 ...nextState,
                 filters: [...nextState.filters, { field, op, value }],
             });
+        },
+        startAfter(doc: { id: string }) {
+            return makeQuery(collection, { ...nextState, afterId: doc.id });
         },
         limit(limit: number) {
             return makeQuery(collection, {
@@ -406,6 +411,9 @@ function makeQuery(collection: string, state?: {
                 });
             }
 
+            if (nextState.afterId) {
+                entries = entries.slice(entries.findIndex((entry) => entry.id === nextState.afterId) + 1);
+            }
             if (typeof nextState.limit === "number") {
                 entries = entries.slice(0, nextState.limit);
             }
@@ -4138,6 +4146,27 @@ describe("order and bootstrap guards", () => {
                 status: "cancelled", paymentStatus: "expired", inventoryReserved: false,
             });
             expect(getStoredDoc("products", order.productId)?.data.stock).toEqual({ M: 4 });
+        });
+
+        it("pages past failed invoice closures and returns to retry them", async () => {
+            const blocked = seedOpenOrder("blocked");
+            setStoredDoc("orders", blocked.orderId, { paymentSession: expiredSession(blocked.invoiceId) }, { merge: true });
+            const paid = seedOpenOrder("later");
+            const { reconcilePendingPayments } = await import("../src/routes");
+
+            failedDeleteInvoiceIds.add(blocked.invoiceId);
+            await reconcilePendingPayments(1);
+            expect(getStoredDoc("orders", blocked.orderId)?.data.inventoryReserved).toBe(true);
+
+            markQPayInvoicePaid(25000);
+            await reconcilePendingPayments(1);
+            expect(checkedQPayInvoiceIds).toEqual([blocked.invoiceId, paid.invoiceId]);
+            expect(getStoredDoc("orders", paid.orderId)?.data.paymentStatus).toBe("paid");
+            expect(getStoredDoc("orders", blocked.orderId)?.data.inventoryReserved).toBe(true);
+
+            missingQPayInvoiceIds.add(blocked.invoiceId);
+            await reconcilePendingPayments(1);
+            expect(getStoredDoc("orders", blocked.orderId)?.data.inventoryReserved).toBe(false);
         });
 
         it("holds stock through a failed expiry delete and honors payment during the retry", async () => {

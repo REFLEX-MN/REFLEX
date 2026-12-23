@@ -626,7 +626,7 @@ export const RefundRequestMutationSchema = z.object({
     reason: z.string().min(1),
     notes: z.string().nullable().optional(),
     amount: CurrencyAmountSchema.nullable().optional().describe(
-        "Required to create a refund. Enter a positive whole amount no greater than the order total. Omit only when updating an existing request's reference.",
+        "For a new refund, supply a positive whole amount no greater than the order total. For a reference update, omit the amount or match the existing refund amount, which may exceed the order total.",
     ),
     externalReference: z.string().trim().min(1).nullable().optional(),
 });

@@ -245,6 +245,7 @@ final class AdminStoreTests: XCTestCase {
         let store = OrderListStore(orderService: service)
         await store.loadIfNeeded()
         service.beforeReturningOrder = {
+            service.beforeReturningOrder = nil
             service.orders = [makeOrder(id: order.id, status: .shipped)]
             await store.reload()
         }
@@ -253,6 +254,24 @@ final class AdminStoreTests: XCTestCase {
         await store.refreshOrder(id: order.id)
 
         XCTAssertEqual(store.orders.first?.status, .shipped)
+    }
+
+    @MainActor
+    func testRowOverlappingReloadPicksUpChangeAfterListSnapshot() async {
+        let order = makeOrder(status: .confirmed)
+        let service = MockOrderService(orders: [order])
+        let store = OrderListStore(orderService: service)
+        await store.loadIfNeeded()
+        service.beforeReturningOrder = {
+            service.beforeReturningOrder = nil
+            await store.reload()
+            service.orders = [makeOrder(id: order.id, status: .shipped)]
+        }
+
+        await store.refreshOrder(id: order.id)
+
+        XCTAssertEqual(store.orders.first?.status, .shipped)
+        XCTAssertEqual(service.orderListFetchCount, 2)
     }
 
     func testOrderAdvanceReloadFailureRequiresRefreshBeforeMoreActions() async {

@@ -124,7 +124,7 @@ class ShopViewModel @Inject constructor(
         val shopCategories = shopCategories(categories, products)
         ShopCatalogUiState(
             products = products,
-            hasProducts = available.isNotEmpty(),
+            hasProducts = products.isNotEmpty() || available.isNotEmpty(),
             filteredProducts = filteredResult.filteredProducts,
             menuRows = menuRows(shopCategories, products),
             visibleFilterSizes = ProductSize.visibleFilterSizes(filteredResult.productsBeforeSize),
@@ -365,14 +365,6 @@ class ShopViewModel @Inject constructor(
     ): List<Product> {
         var result = products
 
-        filters.categoryId?.let { catId ->
-            result = when (catId) {
-                Category.NEW_ARRIVALS_ID -> result.filter { it.isNewArrival }
-                Category.SALE_ID -> result.filter { it.hasDiscount }
-                else -> result.filter { product -> product.matchesShopCategory(catId) }
-            }
-        }
-
         if (filters.query.isNotBlank()) {
             result = result.filter {
                 it.name.contains(filters.query.trim(), ignoreCase = true) ||
@@ -389,9 +381,10 @@ class ShopViewModel @Inject constructor(
         categoryId: String?
     ): List<Product> {
         return when (categoryId) {
-            Category.NEW_ARRIVALS_ID -> uniqueProducts(products + homeCatalog?.newArrivals.orEmpty())
-            Category.SALE_ID -> uniqueProducts(products + homeCatalog?.saleProducts.orEmpty())
-            else -> products
+            Category.NEW_ARRIVALS_ID -> uniqueProducts(products + homeCatalog?.newArrivals.orEmpty()).filter { it.isNewArrival }
+            Category.SALE_ID -> uniqueProducts(products + homeCatalog?.saleProducts.orEmpty()).filter { it.hasDiscount }
+            null -> products
+            else -> products.filter { it.matchesShopCategory(categoryId) }
         }
     }
 

@@ -205,13 +205,15 @@ class QPayPaymentViewModel @Inject constructor(
 
         val terminalFailure = terminalFailureFor(response)
         if (terminalFailure != null) {
-            checkoutSessionStore.completePendingRequest(orderId)
+            // A failed payment attempt does not close the invoice at the bank.
+            val canRecheck = terminalFailure.reasonCode == "failed" && response.invoiceId.isNotBlank()
+            if (!canRecheck) checkoutSessionStore.completePendingRequest(orderId)
             timerJob?.cancel()
             pollingJob?.cancel()
             val session = checkoutSessionStore.pendingSession.value
             _uiState.update {
                 it.copy(
-                    isClosed = true, statusUnknown = false, isPolling = false,
+                    isClosed = !canRecheck, statusUnknown = false, isPolling = false,
                     isFinalizingOrder = false, isPaid = false, remainingSeconds = 0,
                     error = terminalFailure.message
                 )
