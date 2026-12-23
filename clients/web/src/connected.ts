@@ -2,7 +2,7 @@ import { initializeApp } from "firebase/app";
 import { getAuth, onAuthStateChanged, RecaptchaVerifier, signInWithPhoneNumber, signOut } from "firebase/auth";
 import { getToken, initializeAppCheck, ReCaptchaV3Provider } from "firebase/app-check";
 import {
-  CatalogHomeResponseSchema, ProductSchema, ProductReviewSchema, CouponSchema,
+  AddressSchema, CatalogHomeResponseSchema, ProductSchema, ProductReviewSchema, CouponSchema,
   UserProfileSchema, NotificationPreferenceSchema, NotificationRecordSchema, BoxfoxGeoMetadataSchema,
   OrderQuoteResponseSchema, OrderSchema,
 } from "@reflex/contracts";
@@ -40,11 +40,13 @@ export function connected(): StoreApi {
   });
   const id = encodeURIComponent;
 
-  async function request<T extends z.ZodTypeAny>(path: string, schema: T, method = "GET", data?: unknown, key?: string): Promise<z.output<T>> {
+  async function request<T extends z.ZodTypeAny>(path: string, schema: T, method = "GET", data?: unknown, key?: string, expectedUid?: string): Promise<z.output<T>> {
     const headers = new Headers();
     if (data !== undefined) headers.set("Content-Type", "application/json");
     if (key) headers.set("Idempotency-Key", key);
     const viewer = auth.currentUser;
+    // Approval preceded asynchronous work. Never send that payload under a successor login.
+    if (expectedUid !== undefined && viewer?.uid !== expectedUid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
     if (viewer) headers.set("Authorization", "Bearer " + await viewer.getIdToken());
     // The backend exempts public catalog and delivery metadata reads from App Check.
     const publicRead = method === "GET" && (path.startsWith("catalog/") || path.startsWith("delivery/metadata/"));
@@ -101,15 +103,15 @@ export function connected(): StoreApi {
       z.object({id:z.string()}).array())).map(p => p.id),
     profile: async () => (await request("session/bootstrap", z.object({profile: UserProfileSchema}), "POST")).profile,
     updateProfile: data => request("me", UserProfileSchema, "PUT", data),
-    addresses: addresses => request("me/addresses", z.unknown(), "PUT", {addresses}),
+    addresses: (addresses,uid) => request("me/addresses", AddressSchema.array(), "PUT", {addresses}, undefined, uid),
     geo: () => request("delivery/metadata/boxfox", BoxfoxGeoMetadataSchema),
     coupons: async () => mobile ? [] : request("coupons", CouponSchema.array()),
     claim: coupon => request("coupons/" + id(coupon) + "/claim", CouponSchema, "POST"),
     quote: async data => mobile ? mobileQuote(products, data)
       : request("orders/quote", OrderQuoteResponseSchema, "POST", data),
-    checkout: (data, key) => {
+    checkout: (data, key, uid) => {
       const body = data.couponIds?.length ? data : {...data, couponIds: undefined};
-      return request("orders/checkout/qpay", OrderSchema, "POST", body, key);
+      return request("orders/checkout/qpay", OrderSchema, "POST", body, key, uid);
     },
     orders: archived => request("orders" + (archived ? "?archived=true" : ""), OrderSchema.array()),
     order: order => request("orders/" + id(order), OrderSchema),

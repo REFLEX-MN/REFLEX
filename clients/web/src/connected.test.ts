@@ -12,7 +12,7 @@ vi.mock("firebase/auth", () => ({
     clear() {}
   },
   signInWithPhoneNumber: send,
-  getAuth: () => ({currentUser:{getIdToken: async () => "test-token"}}),
+  getAuth: () => ({currentUser:{uid:"owner",getIdToken: async () => "test-token"}}),
 }));
 vi.mock("firebase/app-check", () => ({
   initializeAppCheck: () => ({}), ReCaptchaV3Provider: class {},
@@ -69,7 +69,7 @@ test("connected checkout sends the same retry key and preserves a previously pai
   const api = connected();
   const body = {items:[{productId:"jacket", size:"S", quantity:1}], deliveryOption:"pickup"} as const;
   for (let attempt = 0; attempt < 2; attempt++) {
-    await expect(api.checkout({...body, items:[...body.items]}, "same-key")).rejects.toMatchObject({
+    await expect(api.checkout({...body, items:[...body.items]}, "same-key", "owner")).rejects.toMatchObject({
       code:"earlier_order_paid", orderId:"earlier",
     });
   }
@@ -98,4 +98,15 @@ test("cancelling a dismissed challenge releases its host and preserves the earli
   expect(remove).toHaveBeenCalledTimes(2);
   await verify("123456");
   expect(confirm).toHaveBeenCalledWith("123456");
+});
+
+test("an account switch during checkout cannot authorize the first shopper's order", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch",fetch);
+  const api = connected();
+  await expect(api.checkout({
+    items:[{productId:"jacket",size:"M",quantity:1}],deliveryOption:"pickup",notes:"private",
+  }, "key", "previous-shopper")).rejects.toThrow("Нэвтрэлт өөрчлөгдсөн");
+  await expect(api.addresses([], "previous-shopper")).rejects.toThrow("Нэвтрэлт өөрчлөгдсөн");
+  expect(fetch).not.toHaveBeenCalled();
 });

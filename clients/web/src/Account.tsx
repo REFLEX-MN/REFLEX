@@ -84,12 +84,15 @@ export function LoginForm() {
 
 function Profile({ user }: { user: UserProfile }) {
   const { api, refresh, notify } = useStore();
+  const client = useQueryClient();
   const save = useMutation({
     mutationFn: (data: FormData) => api.updateProfile({
       fullName: String(data.get("name")).trim() || null,
       email: String(data.get("email")).trim() || null,
     }),
-    onSuccess: async () => {
+    onSuccess: async updated => {
+      await client.cancelQueries({queryKey:["profile", user.id]});
+      client.setQueryData(["profile",user.id],updated);
       await refresh();
       notify("Профайл хадгалагдлаа");
     },
@@ -108,13 +111,12 @@ function Profile({ user }: { user: UserProfile }) {
 }
 
 function Addresses({ user }: { user: UserProfile }) {
-  const { api, refresh, notify } = useStore();
+  const { saveAddresses, notify } = useStore();
   const [editing, setEditing] = useState<Address | "new" | null>(null);
   const { addresses } = user;
   const save = useMutation({
-    mutationFn: (next: Address[]) => api.addresses(next),
-    onSuccess: async () => {
-      await refresh();
+    mutationFn: saveAddresses,
+    onSuccess: () => {
       setEditing(null);
       notify("Хаяг шинэчлэгдлээ");
     },
@@ -151,7 +153,7 @@ function Addresses({ user }: { user: UserProfile }) {
           {addresses.length < 10 && <button className="secondary" onClick={() => setEditing("new")}>Хаяг нэмэх</button>}
         </>}
     </fieldset>
-    {save.isError && <p className="error" role="alert">Хаяг хадгалж чадсангүй. Дахин оролдоно уу.</p>}
+    {save.isError && <p className="error" role="alert">{save.error.message}</p>}
   </section>;
 }
 

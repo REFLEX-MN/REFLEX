@@ -158,10 +158,12 @@ export function createDemoApi(catalog: Catalog): StoreApi {
     catalog: async () => catalog,
     profile: async () => load().profile,
     updateProfile: async data => change(a => Object.assign(a.profile, data, { updatedAt: timestamp() })),
-    addresses: async addresses => change(a => {
+    addresses: async (addresses,owner) => change(a => {
+      if (a.profile.id !== owner) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
       if (addresses.length > 10) throw Error("10 хүртэл хаяг хадгалах боломжтой.");
       a.profile.addresses = addresses;
       a.profile.updatedAt = timestamp();
+      return addresses;
     }),
     geo: async () => ({
       duuregList: districts,
@@ -177,7 +179,8 @@ export function createDemoApi(catalog: Catalog): StoreApi {
       return coupon;
     }),
     quote: async request => calculate(catalog, load(), request).quote,
-    checkout: async (request, key) => change(a => {
+    checkout: async (request, key, owner) => change(a => {
+      if (a.profile.id !== owner) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
       const previous = a.attempts.find(attempt => attempt.key === key);
       if (previous) {
         if (previous.request !== JSON.stringify(request)) throw Error("Захиалгын мэдээлэл өөрчлөгдсөн байна.");

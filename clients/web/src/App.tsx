@@ -8,7 +8,8 @@ import { Account, LoginForm } from "./Account";
 import { Cart, CheckoutPage, Orders, OrderDetail } from "./Purchase";
 import { Coupons, Favorites, Home, Shop } from "./Catalog";
 import { ProductDetail } from "./ProductDetail";
-import { changeCart, importGuest, mergeLines, readBasket, settleBasket } from "./basket";
+import { RequestError } from "./requestError";
+import { attachReceipt, cartLimit, changeCart, importGuest, matchesSubmission, mergeLines, readBasket, settleBasket } from "./basket";
 import { MobileHome, MobileShop, MobileSearch, MobileTabs, MobileHeader, usePhone } from "./Mobile";
 import { stock } from "./pricing";
 
@@ -58,10 +59,11 @@ type SessionProps = {
   api: StoreApi;
   uid: string | null;
   storageKey: string;
+  migrationWarning: string;
   pendingCoupon: React.RefObject<string | null>;
 };
 
-function Shell({api, uid, storageKey, pendingCoupon}: SessionProps) {
+function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionProps) {
   const phone = usePhone();
   const client = useQueryClient();
   const [basket, setBasket] = useState(() => readBasket(storageKey));
@@ -137,13 +139,54 @@ function Shell({api, uid, storageKey, pendingCoupon}: SessionProps) {
   const store: Store = {
     api, phone, searchKey:storageKey + ":search", ...catalog.data, user:profile.data ?? null, coupons:coupons.data ?? [], ...basket,
     login:() => showSignIn(true), loginForCoupon:id => { pendingCoupon.current = id; showSignIn(true); }, notify, refresh:() => client.invalidateQueries(),
-    setCart:cart => save(changeCart(basket,cart)),
-    trackCheckout:(id,createdAt,items) => {
-      // Checkout can finish after the shopper leaves the page and changes their basket.
-      const current = latestBasket.current;
-      if (current.pending && Date.parse(current.pending.createdAt) > Date.parse(createdAt)) return;
-      save(changeCart({...current,pending:{id,createdAt,items}}, current.cart));
+    saveAddresses:async addresses => {
+      if (!uid || !profile.data) throw Error("Нэвтэрнэ үү.");
+      const key = ["profile",uid];
+      // Both editors replace a whole list. Check for a concurrent edit under a
+      // cross-tab lock before sending it, then retain the acknowledged response.
+      await navigator.locks.request(storageKey + ":addresses", async () => {
+        const current = await api.profile();
+        if (current.id !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+        await client.cancelQueries({queryKey:key});
+        if (JSON.stringify(current.addresses) !== JSON.stringify(profile.data.addresses)) {
+          client.setQueryData(key,current);
+          throw Error("Хаяг өөрчлөгдсөн байна. Шинэ жагсаалтыг шалгаад дахин оролдоно уу.");
+        }
+        const saved = await api.addresses(addresses,uid);
+        await client.cancelQueries({queryKey:key});
+        client.setQueryData(key,{...current,addresses:saved});
+      });
+      void client.invalidateQueries({queryKey:key});
     },
+    setCart:cart => save(changeCart(basket,cart)),
+    beginCheckout:async items => {
+      const current = latestBasket.current;
+      if (!items) {
+        // A direct purchase must not be mistaken for an unacknowledged cart checkout.
+        if (current.submitting) save({...current,submitting:undefined});
+        return;
+      }
+      const token = crypto.randomUUID();
+      // Start tracking before the fingerprint or any network request. Removed
+      // units must stay removed from this attempt even when re-added later.
+      save({...current,submitting:{token,started:Date.now(),original:items,items}});
+      if (current.pending) {
+        const earlier = await api.order(current.pending.id);
+        if (earlier.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+        if (earlier.paymentStatus === "paid") {
+          client.setQueryData(["order",uid,earlier.id],earlier);
+          throw new RequestError("earlier_order_paid",earlier.id);
+        }
+      }
+      return order => {
+        const latest = latestBasket.current;
+        if (order.userId === uid && latest.submitting?.token === token) save(attachReceipt(latest,order));
+      };
+    },
+    recoverCart:order => order.userId === uid && matchesSubmission(basket,order) ? () => {
+      const latest = latestBasket.current;
+      if (matchesSubmission(latest,order)) save(settleBasket(attachReceipt(latest,order),true));
+    } : undefined,
     toggle:id => {
       const f = basket.favorites;
       save({...basket, favorites:f.includes(id) ? f.filter(i => i !== id) : [...f,id]});
@@ -156,7 +199,7 @@ function Shell({api, uid, storageKey, pendingCoupon}: SessionProps) {
         return false;
       }
       const cart = mergeLines(basket.cart,item);
-      if (cart.length > 50) { notify("Сагс дүүрсэн байна."); return false; }
+      if (cart.length > cartLimit) { notify("Сагс дүүрсэн байна."); return false; }
       store.setCart(cart);
       notify("Сагсанд нэмэгдлээ");
       return true;
@@ -172,6 +215,7 @@ function Shell({api, uid, storageKey, pendingCoupon}: SessionProps) {
   return <StoreContext.Provider value={store}>
     {phone ? <MobileHeader/> : <Header/>}
     <main className="container">
+      {migrationWarning && <p role="alert" className="error">{migrationWarning}</p>}
       <Routes>
         <Route path="/" element={phone ? <MobileHome/> : <Home/>}/>
         <Route path="/shop" element={phone ? <MobileShop/> : <Shop/>}/>
@@ -207,11 +251,25 @@ export function App({api}: {api:StoreApi}) {
   const pendingCoupon = useRef<string|null>(null);
   const [uid,setUid] = useState<string|null>();
   const prefix = "reflex:" + (api.demo ? "demo" : import.meta.env.VITE_FIREBASE_PROJECT_ID) + ":basket:";
-  useEffect(() => api.watchUser(id => {
-    if (id) importGuest(prefix, id);
-    setUid(id);
-  }),[api,prefix]);
+  const [warning, setWarning] = useState("");
+  useEffect(() => {
+    let version = 0;
+    const stop = api.watchUser(async id => {
+      const attempt = ++version;
+      setUid(undefined);
+      let message = "";
+      try {
+        if (id) message = await importGuest(prefix,id);
+      } catch {
+        message = "Зочны сагсыг нэгтгэж чадсангүй. Дахин нэвтрэхэд оролдоно.";
+      }
+      if (attempt !== version) return;
+      setWarning(message);
+      setUid(id);
+    });
+    return () => { version++; stop(); };
+  },[api,prefix]);
   if (uid === undefined) return null;
   // A new query cache per viewer keeps private orders and addresses isolated.
-  return <Session pendingCoupon={pendingCoupon} key={uid} uid={uid} api={api} storageKey={prefix+(uid ?? "")}/>;
+  return <Session migrationWarning={warning} pendingCoupon={pendingCoupon} key={uid} uid={uid} api={api} storageKey={prefix+(uid ?? "")}/>;
 }

@@ -5,7 +5,7 @@ export const deliveryFeeMnt = 6000;
 export const money = (amount: number) => amount.toLocaleString("en-US") + "₮";
 export function price(product: Product, now = Date.now()) {
   const { salePrice, saleEndsAt } = product;
-  return salePrice != null && salePrice < product.price && (!saleEndsAt || Date.parse(saleEndsAt) > now)
+  return salePrice != null && salePrice > 0 && salePrice < product.price && (!saleEndsAt || Date.parse(saleEndsAt) > now)
     ? salePrice : product.price;
 }
 export function stock(product: Product, size: string) {

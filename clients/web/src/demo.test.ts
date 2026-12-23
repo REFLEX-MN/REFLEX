@@ -48,10 +48,10 @@ test("quote and checkout agree, retries and simulated payment settle coupons onl
   const quote = await api.quote(delivery);
   expect(quote).toMatchObject({ subtotal: 300000, total: 285000, deliveryFee: 0, discount: 15000 });
   const request = { ...delivery, couponIds: quote.appliedCoupons.map(c => c.couponId) };
-  const order = await api.checkout(request, "key");
+  const order = await api.checkout(request, "key", "demo-99112233");
   expect(order).toMatchObject(quote);
-  expect(await api.checkout(request, "key")).toEqual(order);
-  await expect(api.checkout(cart, "key")).rejects.toThrow();
+  expect(await api.checkout(request, "key", "demo-99112233")).toEqual(order);
+  await expect(api.checkout(cart, "key", "demo-99112233")).rejects.toThrow();
   await api.simulatePayment!(order.id);
   await api.simulatePayment!(order.id);
   expect(await api.notifications()).toHaveLength(1);
@@ -67,8 +67,8 @@ test("quote and checkout agree, retries and simulated payment settle coupons onl
 test("replacement invoices and expiry prevent stale payment without consuming coupons", async () => {
   await api.claim("welcome");
   const request = { ...cart, couponIds: ["welcome"] };
-  const original = await api.checkout(request, "one");
-  const replacement = await api.checkout(request, "two");
+  const original = await api.checkout(request, "one", "demo-99112233");
+  const replacement = await api.checkout(request, "two", "demo-99112233");
   await expect(api.simulatePayment!(original.id)).rejects.toThrow();
   vi.advanceTimersByTime(15 * 60_000);
   expect((await api.payment(replacement.id)).paymentStatus).toBe("expired");
@@ -79,12 +79,12 @@ test("replacement invoices and expiry prevent stale payment without consuming co
 });
 
 test("stock is shared across colors and a rejected cart leaves no order", async () => {
-  await expect(api.checkout({ ...cart, items: [line, { ...line, color: "Цагаан" }] }, "key")).rejects.toThrow();
+  await expect(api.checkout({ ...cart, items: [line, { ...line, color: "Цагаан" }] }, "key", "demo-99112233")).rejects.toThrow();
   expect(await api.orders(false)).toEqual([]);
 });
 
 test("a second account cannot read previous orders and original account survives reload", async () => {
-  const original = await api.checkout(cart, "key");
+  const original = await api.checkout(cart, "key", "demo-99112233");
   await api.signOut();
   await login(api, "88112233");
   await expect(api.order(original.id)).rejects.toThrow();

@@ -10,3 +10,12 @@ test("paid quantities exclude units added later or removed and re-added", () => 
   expect(settleBasket(edited,true).cart).toEqual([{...item,quantity:1},other]);
   expect(settleBasket(edited,false).cart).toEqual(cart);
 });
+
+test("removing and re-adding a variant before an invoice returns protects the new unit", () => {
+  const first = {productId:"coat",size:"M",quantity:1};
+  const other = {productId:"shoe",size:"42",quantity:2};
+  const cart = [first,other];
+  const basket = {cart,favorites:[],submitting:{token:"attempt",started:1,items:cart,original:cart}};
+  const edited = changeCart(changeCart(basket,[{...other,quantity:1}]),cart);
+  expect(edited.submitting?.items).toEqual([{...other,quantity:1}]);
+});

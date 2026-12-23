@@ -26,3 +26,7 @@ test("mobile estimates allow retrying reserved stock but reject invalid variants
   expect(() => mobileQuote([item],{items:[{...line,size:"S"}],deliveryOption:"delivery"})).toThrow(/үлдэгдэл/);
   expect(() => mobileQuote([item],{items:[line],deliveryOption:"pickup",couponIds:["promo"]})).toThrow(/Купон/);
 });
+
+test("a zero sale price uses the regular checkout price", () => {
+  expect(mobileQuote([{...item,salePrice:0}],{items:[line],deliveryOption:"pickup"}).total).toBe(100000);
+});

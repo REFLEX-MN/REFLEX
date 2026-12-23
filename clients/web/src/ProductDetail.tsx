@@ -1,10 +1,11 @@
 import { useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useQuery, useMutation, useMutationState } from "@tanstack/react-query";
 import { Heart, Play, Star } from "lucide-react";
 import type { Product } from "@reflex/contracts";
 import { useStore } from "./store";
 import { money, price, stock, preorder } from "./pricing";
+import { RequestError } from "./requestError";
 import { Grid } from "./Grid";
 import "./detail.css";
 
@@ -53,7 +54,15 @@ function Reviews({ productId }: { productId: string }) {
   const { user, login, api, refresh } = useStore();
   const [rating, setRating] = useState(0);
   const reviews = useQuery({ queryKey: ["reviews", productId], queryFn: () => api.reviews(productId) });
+  // Pending submissions are private and do not appear in the public review list.
+  const mutationKey = ["submit-review",user?.id,productId];
+  const submitted = useMutationState({
+    filters:{mutationKey},
+    select:({state}) => state.status === "success" ||
+      (state.error instanceof RequestError && state.error.code === "review_exists"),
+  }).some(Boolean);
   const send = useMutation({
+    mutationKey,
     mutationFn: (comment: string) => api.review({ productId, userName: user?.fullName?.trim() || "Хэрэглэгч", rating, comment }),
     onSuccess: refresh,
   });
@@ -69,7 +78,7 @@ function Reviews({ productId }: { productId: string }) {
       {item.comment && <p>{item.comment}</p>}
     </article>)}
     {!user ? <button className="secondary" onClick={login}>Нэвтэрч сэтгэгдэл бичих</button> :
-      send.isSuccess ? <p role="status">Сэтгэгдлийг хүлээн авлаа.</p> :
+      submitted ? <p role="status">Сэтгэгдлийг хүлээн авлаа.</p> :
       !list.some(r => r.userId === user.id) && <form onSubmit={event => {
         event.preventDefault();
         send.mutate(String(new FormData(event.currentTarget).get("comment")).trim());

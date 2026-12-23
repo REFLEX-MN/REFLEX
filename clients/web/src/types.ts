@@ -24,12 +24,12 @@ export interface StoreApi {
   similar?: (id: string) => Promise<string[]>;
   profile: () => Promise<UserProfile>;
   updateProfile: (data: Pick<UserProfile,"fullName" | "email">) => Promise<UserProfile>;
-  addresses: (addresses: Address[]) => Promise<unknown>;
+  addresses: (addresses: Address[], uid:string) => Promise<Address[]>;
   geo: () => Promise<BoxfoxGeoMetadata>;
   coupons: () => Promise<Coupon[]>;
   claim: (id: string) => Promise<Coupon>;
   quote: (data: Pick<Checkout,"items"|"deliveryOption"|"couponIds">) => Promise<OrderQuoteResponse>;
-  checkout: (data: Checkout, key: string) => Promise<Order>;
+  checkout: (data: Checkout, key: string, uid: string) => Promise<Order>;
   orders: (archived: boolean) => Promise<Order[]>;
   order: (id: string) => Promise<Order>;
   payment: (id: string) => Promise<Order>;

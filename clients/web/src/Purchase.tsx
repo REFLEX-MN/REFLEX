@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams, useLocation } from "reac
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Minus, Plus, ShoppingBag, Trash2 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
-import { CheckoutItemRequestSchema, type Address, type Order, type OrderQuoteResponse } from "@reflex/contracts";
+import { CheckoutItemRequestSchema, type Address, type Product, type Order, type OrderQuoteResponse } from "@reflex/contracts";
 import { AddressForm } from "./AddressForm";
 import { RequestError } from "./requestError";
 import { bankName } from "./purchaseBank";
@@ -69,13 +69,21 @@ function CartLines({ editable = false, items }: { editable?: boolean; items?:Lin
   })}</div>;
 }
 
+// Include live unit prices so the shell's sale-expiry render starts a new quote.
+function cartPrices(products:Product[], items:Line[]) {
+  return items.map(item => {
+    const product = products.find(p => p.id === item.productId);
+    return product && price(product);
+  });
+}
+
 function PhoneCart({subtotal}: {subtotal:number}) {
-  const {cart,user,api} = useStore();
+  const {cart,user,api,products} = useStore();
   const [params,setParams] = useSearchParams();
   const deliveryOption = params.get("delivery") === "pickup" ? "pickup" : "delivery";
   const request = {items:cart, deliveryOption} satisfies Pick<Checkout,"items"|"deliveryOption">;
   const quote = useQuery({
-    queryKey:["quote",user?.id,request], queryFn:() => api.quote(request), enabled:!!user, retry:false,
+    queryKey:["quote",user?.id,request,cartPrices(products,cart)], queryFn:() => api.quote(request), enabled:!!user, retry:false,
   });
   const fee = quote.data?.deliveryFee ?? (deliveryOption === "delivery" ? deliveryFeeMnt : 0);
   return <section className="phone-cart">
@@ -127,8 +135,8 @@ function addressText(a: Address) {
 
 // Keep the same key after a network failure, even if the shopper refreshes.
 // Store only the request fingerprint, never the address or notes.
-async function checkoutKey(userId: string, request: Checkout) {
-  const bytes = new TextEncoder().encode(JSON.stringify([userId, request]));
+async function checkoutKey(userId: string, request: Checkout, direct:boolean) {
+  const bytes = new TextEncoder().encode(JSON.stringify([userId, request, direct]));
   const hash = await crypto.subtle.digest("SHA-256", bytes);
   const signature = Array.from(new Uint8Array(hash)).join(".");
   const key = sessionStorage.getItem("checkout-key");
@@ -140,7 +148,7 @@ async function checkoutKey(userId: string, request: Checkout) {
 }
 
 export function CheckoutPage() {
-  const { user, cart:basket, api, coupons, refresh, trackCheckout } = useStore();
+  const { user, cart:basket, api, coupons, refresh, beginCheckout, products, saveAddresses } = useStore();
   const {state} = useLocation();
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -161,29 +169,35 @@ export function CheckoutPage() {
     mutationFn: async (entry: Address) => {
       const next = addresses.some(a => a.id === entry.id)
         ? addresses.map(a => a.id === entry.id ? entry : a) : [...addresses,entry];
-      await api.addresses(next);
-      await refresh();
+      await saveAddresses(next);
       setSelected(entry.id);
       setEditing(undefined);
     },
   });
   const request = { items: cart, deliveryOption, couponIds };
+  const prices = cartPrices(products,cart);
   const quote = useQuery({
-    queryKey: ["quote", user?.id, request],
+    queryKey: ["quote", user?.id, request, prices],
     queryFn: () => api.quote(request),
     enabled: !!user && cart.length > 0,
     retry: false,
   });
   const order = useMutation({
     mutationFn: async (data: Checkout) => {
-      const key = await checkoutKey(user!.id, data);
+      const complete = await beginCheckout(direct ? null : data.items);
+      const key = await checkoutKey(user!.id, data, direct);
       const clearAttempt = () => {
         if (sessionStorage.getItem("checkout-key") !== key) return;
         sessionStorage.removeItem("checkout-key");
         sessionStorage.removeItem("checkout-signature");
       };
       try {
-        const result = await api.checkout(data,key);
+        if (cartPrices(products,data.items).some((amount,i) => amount !== prices[i])) {
+          void refresh();
+          throw Error("Үнэ өөрчлөгдлөө. Захиалгын дүнг дахин шалгана уу.");
+        }
+        const result = await api.checkout(data,key,user!.id);
+        complete?.(result);
         clearAttempt();
         return result;
       } catch (error) {
@@ -191,10 +205,7 @@ export function CheckoutPage() {
         throw error;
       }
     },
-    onSuccess: (result,request) => {
-      if (!direct) trackCheckout(result.id, result.createdAt, request.items);
-      void refresh();
-    },
+    onSuccess: () => { void refresh(); },
   });
   if (direct && !cart.length) return <p role="alert">Бараагаа дахин сонгоно уу. <Link to="/shop">Дэлгүүр</Link></p>;
   if (!cart.length) return <EmptyCart/>;
@@ -322,7 +333,7 @@ function PaymentLinks({ order }: { order: Order }) {
 }
 
 export function OrderDetail() {
-  const { api, user, refresh } = useStore();
+  const { api, user, refresh, recoverCart } = useStore();
   const { id = "" } = useParams();
   const client = useQueryClient();
   const key = ["order", user?.id, id];
@@ -359,6 +370,7 @@ export function OrderDetail() {
       <button className="secondary" onClick={() => void query.refetch()}>Дахин оролдох</button></> : "Уншиж байна…"}
     <Link to="/orders">Захиалгууд</Link>
   </section>;
+  const recover = recoverCart(o);
   const waiting = awaiting(o);
   const archive = o.customerArchivedAt ? "unarchive" : "archive";
   const expires = o.paymentSession?.expiresAt;
@@ -370,6 +382,7 @@ export function OrderDetail() {
       <div className="purchase-stack">
         <div>Захиалгын дугаар <b>#{o.id}</b><p className="muted">{date(o.createdAt)}</p></div>
         <div role="status">{payments[o.paymentStatus]} · <b>{money(o.total)}</b></div>
+        {recover && <button className="secondary" onClick={recover}>Төлсөн барааг сагснаас хасах</button>}
         {waiting && <>
           {expires && <p className="muted">Төлөх хугацаа · {date(expires)}</p>}
           {api.demo ? <>

@@ -264,3 +264,59 @@ test("a late checkout keeps the current page, new basket items and favorites", a
   await expect(page.getByRole("link",{name:"Сагс (2)"})).toBeVisible();
   await expect(page.getByRole("button",{name:"Хадгалснаас хасах"})).toBeVisible();
 });
+
+test("guest import failure preserves sign-in and the guest basket for retry", async ({page}) => {
+  await page.goto("/product/18");
+  await page.getByText("Сагсанд нэмэх").click();
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key,value) {
+      if (key.startsWith("reflex:demo:basket:demo-")) throw new DOMException("Quota","QuotaExceededError");
+      write.call(this,key,value);
+    };
+  });
+  await page.getByRole("link",{name:"Профайл"}).click();
+  await signIn(page);
+  await expect(page.getByRole("alert")).toContainText("Зочны сагсыг");
+  await expect(page.getByLabel("Нэр",{exact:true})).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("link",{name:"Сагс (1)"})).toBeVisible();
+});
+
+test("a sale ending on a parked checkout updates the line and the amount due together", async ({page}) => {
+  await page.clock.install({time:new Date(2026,11,20,23,59,30)});
+  await page.goto("/product/30");
+  await page.getByRole("button",{name:"M",exact:true}).click();
+  await page.getByText("Сагсанд нэмэх").click();
+  await page.getByRole("link",{name:"Сагс (1)"}).click();
+  await page.getByText("Худалдан авах").click();
+  await signIn(page);
+  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  const total = page.getByText("Нийт",{exact:true}).locator("..");
+  await expect(total).toContainText("224,000₮");
+  await page.clock.fastForward(45_000);
+  await expect(total).toContainText("280,000₮");
+  await expect(page.locator(".purchase-line")).toContainText("280,000₮");
+});
+
+test("a stale address editor cannot drop an address added in another tab", async ({page,context}) => {
+  await page.goto("/account");
+  await signIn(page);
+  await page.getByRole("link",{name:"Хаяг",exact:true}).click();
+  await page.getByText("Хаяг нэмэх").click();
+  const second = await context.newPage();
+  await second.goto("/account?tab=addresses");
+  await second.getByText("Хаяг нэмэх").click();
+  for (const [index,editor] of [page,second].entries()) {
+    await editor.getByLabel("Дүүрэг").selectOption({index:1});
+    await editor.getByLabel("Хороо").selectOption({index:1});
+    await editor.getByLabel("Байр, гудамж").fill("Жишээ " + index);
+    await editor.getByLabel("Тоот").fill("8");
+    await editor.getByText("Хаяг хадгалах").click();
+    if (!index) await expect(editor.getByText(/Жишээ 0/)).toBeVisible();
+  }
+  await expect(second.getByRole("alert")).toContainText("Хаяг өөрчлөгдсөн");
+  await second.getByText("Хаяг хадгалах").click();
+  await expect(second.getByText(/Жишээ 0/)).toBeVisible();
+  await expect(second.getByText(/Жишээ 1/)).toBeVisible();
+});
