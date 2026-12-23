@@ -3820,6 +3820,40 @@ function canApplyBoxfoxWebhookToOrder(order: Order) {
         && order.status !== "cancelled";
 }
 
+const BOXFOX_CANCELLATION_UNCONFIRMED = "Boxfox cancellation unconfirmed. Check the delivery with the courier.";
+
+// A worker can finish a provider request after an admin cancels the order.
+// Preserve the cancellation outcome and surface any late, still-active handle.
+async function commitBoxfoxWorkerResult(orderId: string, result: Record<string, unknown>) {
+    const orderRef = db.collection(COLLECTIONS.orders).doc(orderId);
+    const jobRef = db.collection(COLLECTIONS.deliveryJobs).doc(orderId);
+    return db.runTransaction(async transaction => {
+        const [order, job] = await Promise.all([transaction.get(orderRef), transaction.get(jobRef)]);
+        if (!order.exists || !job.exists) return false;
+        const cancelled = order.get("status") === "cancelled";
+        let deliveryJob = result;
+        if (cancelled) {
+            const stored = asString(job.get("externalId")) || asString(order.get("deliveryJob")?.externalId);
+            const externalId = asString(result.externalId) || stored;
+            const lateHandle = externalId && externalId !== stored;
+            if (!lateHandle && ["failed_terminal", "cancelled"].includes(asString(job.get("status")))) return false;
+            const unconfirmed = Boolean(externalId || job.get("v3Submitted"));
+            deliveryJob = {
+                ...result,
+                externalId: externalId || null,
+                status: unconfirmed ? "failed_terminal" : "cancelled",
+                lastError: unconfirmed ? BOXFOX_CANCELLATION_UNCONFIRMED : null,
+                nextRetryAt: null,
+                processingLeaseUntil: null,
+                handoff: result.handoff ? { ...result.handoff as object, status: "issue" } : null,
+            };
+        }
+        transaction.set(jobRef, deliveryJob, { merge: true });
+        transaction.set(orderRef, { deliveryJob, updatedAt: serverTimestamp() }, { merge: true });
+        return !cancelled;
+    });
+}
+
 async function sendOrderToBoxfox(orderId: string, order: Order, attemptNumber: number, submitted: boolean) {
     const address = order.deliveryAddress;
     if (!address) {
@@ -3891,7 +3925,8 @@ async function sendOrderToBoxfox(orderId: string, order: Order, attemptNumber: n
             const ref = db.collection(COLLECTIONS.deliveryJobs).doc(orderId);
             await db.runTransaction(async transaction => {
                 const job = await transaction.get(ref);
-                if (job.get("v3Submitted") || job.get("status") === "cancelled") {
+                const current = await transaction.get(db.collection(COLLECTIONS.orders).doc(orderId));
+                if (job.get("v3Submitted") || job.get("status") === "cancelled" || current.get("status") === "cancelled") {
                     conflict("boxfox_create_blocked", "Boxfox job already submitted or cancelled");
                 }
                 transaction.set(ref, { v3Submitted: true }, { merge: true });
@@ -3910,8 +3945,7 @@ async function sendOrderToBoxfox(orderId: string, order: Order, attemptNumber: n
         updatedAt: serverTimestamp(),
     };
 
-    await persistDeliveryJob(orderId, deliveryJob);
-    await db.collection(COLLECTIONS.orders).doc(orderId).set({ deliveryJob }, { merge: true });
+    if (!await commitBoxfoxWorkerResult(orderId, deliveryJob)) return false;
     const event = !accepted ? "delivery_job_failed" : status === "sent" ? "delivery_job_sent" : "delivery_status_reconciled";
     await writeOrderEvent(orderId, event, { status: jobStatus, externalId: deliveryJob.externalId, attempts: attemptNumber });
     if (accepted) await autoAdvanceOrderFromDeliveryProgress(order, status, source);
@@ -3941,8 +3975,7 @@ async function failBoxfoxOrderSync(order: Order, attemptNumber: number, error: u
         updatedAt: serverTimestamp(),
     };
 
-    await persistDeliveryJob(orderId, deliveryJob);
-    await db.collection(COLLECTIONS.orders).doc(orderId).set({ deliveryJob }, { merge: true });
+    if (!await commitBoxfoxWorkerResult(orderId, deliveryJob)) return;
     await writeOrderEvent(orderId, "delivery_job_failed", {
         attempts: attemptNumber,
         status,
@@ -4756,20 +4789,26 @@ async function cancelOrderDelivery(orderId: string, deliveryJob: Record<string, 
             pending = true;
         }
     }
-    if (pending) logger.warn("delivery.cancellation_failed", { orderId });
-    const cancelledJob = {
-        ...deliveryJob,
-        status: pending ? "failed_terminal" : "cancelled",
-        lastError: pending ? "Boxfox cancellation unconfirmed. Check the delivery with the courier." : null,
-        nextRetryAt: null,
-        processingLeaseUntil: null,
-        handoff: cancelledHandoff,
-        updatedAt: serverTimestamp(),
-    };
-    const batch = db.batch();
-    batch.set(db.collection(COLLECTIONS.deliveryJobs).doc(orderId), cancelledJob, { merge: true });
-    batch.set(db.collection(COLLECTIONS.orders).doc(orderId), { deliveryJob: cancelledJob }, { merge: true });
-    await batch.commit();
+    const jobRef = db.collection(COLLECTIONS.deliveryJobs).doc(orderId);
+    const unconfirmed = await db.runTransaction(async transaction => {
+        const current = await transaction.get(jobRef);
+        const handle = asString(current.get("externalId")) || externalId;
+        const uncertain = pending || handle !== externalId || (!handle && current.get("v3Submitted") === true);
+        const cancelledJob = {
+            ...deliveryJob,
+            externalId: handle || null,
+            status: uncertain ? "failed_terminal" : "cancelled",
+            lastError: uncertain ? BOXFOX_CANCELLATION_UNCONFIRMED : null,
+            nextRetryAt: null,
+            processingLeaseUntil: null,
+            handoff: cancelledHandoff,
+            updatedAt: serverTimestamp(),
+        };
+        transaction.set(jobRef, cancelledJob, { merge: true });
+        transaction.set(db.collection(COLLECTIONS.orders).doc(orderId), { deliveryJob: cancelledJob }, { merge: true });
+        return uncertain;
+    });
+    if (unconfirmed) logger.warn("delivery.cancellation_failed", { orderId });
 }
 
 async function confirmOrderRefund(orderId: string, requestedStatus: Order["status"]) {
@@ -8907,30 +8946,18 @@ export async function syncBoxfoxDeliveryStatuses() {
                     || (order.deliveryJob as Record<string, unknown> | null | undefined)?.handoff as Record<string, unknown> | null | undefined,
             )
             : null;
-        await doc.ref.set({
+        const applied = await commitBoxfoxWorkerResult(doc.id, {
+            provider: "boxfox",
             status,
             externalId: asString(match.sid || match.id),
+            attempts: asNumber(doc.get("attempts"), 1),
+            lastError: doc.get("lastError") || null,
             nextRetryAt: null,
             processingLeaseUntil: null,
             handoff,
             updatedAt: serverTimestamp(),
-        }, { merge: true });
-        if (order) {
-            await db.collection(COLLECTIONS.orders).doc(doc.id).set({
-                deliveryJob: {
-                    provider: "boxfox",
-                    status,
-                    externalId: asString(match.sid || match.id),
-                    attempts: asNumber(doc.get("attempts"), 1),
-                    lastError: doc.get("lastError") || null,
-                    nextRetryAt: null,
-                    processingLeaseUntil: null,
-                    handoff,
-                    updatedAt: serverTimestamp(),
-                },
-                updatedAt: serverTimestamp(),
-            }, { merge: true });
-        }
+        });
+        if (!applied) continue;
         await writeOrderEvent(doc.id, "delivery_status_reconciled", {
             status,
             externalId: asString(match.sid || match.id),
@@ -9014,13 +9041,7 @@ export async function retryFailedBoxfoxDeliveries() {
                 handoff,
                 updatedAt: serverTimestamp(),
             };
-            await doc.ref.set({
-                ...deliveryJob,
-            }, { merge: true });
-            await db.collection(COLLECTIONS.orders).doc(order.id).set({
-                deliveryJob,
-                updatedAt: serverTimestamp(),
-            }, { merge: true });
+            await commitBoxfoxWorkerResult(order.id, deliveryJob);
             continue;
         }
 

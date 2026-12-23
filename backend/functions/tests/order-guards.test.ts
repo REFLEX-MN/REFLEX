@@ -2510,6 +2510,44 @@ describe("order and bootstrap guards", () => {
         }
     });
 
+    it("preserves an unconfirmed cancellation when a lookup finishes after the admin cancels", async () => {
+        vi.stubEnv("BOXFOX_ENABLED", "true");
+        vi.stubEnv("BOXFOX_API_VERSION", "3");
+        const provider = await import("../src/lib/providers/boxfox");
+        const warning = { status: "failed_terminal", externalId: "v3:old", lastError: "cancellation unconfirmed" };
+        const lookup = vi.spyOn(provider, "listBoxfoxOrders").mockImplementation(async () => {
+            setStoredDoc("orders", "retry", { status: "cancelled", deliveryJob: warning }, { merge: true });
+            setStoredDoc("deliveryJobs", "retry", warning, { merge: true });
+            return { list: [{ remoteId: "retry", sid: "v3:old", status: "OUT_FOR_DELIVERY" }] };
+        });
+        try {
+            seedBoxfoxRetry();
+            const { retryFailedBoxfoxDeliveries } = await import("../src/routes");
+            expect((await retryFailedBoxfoxDeliveries()).recovered).toBe(0);
+            expect(getStoredDoc("orders", "retry")?.data).toMatchObject({ status: "cancelled", deliveryJob: warning });
+            expect(getStoredDoc("deliveryJobs", "retry")?.data).toMatchObject(warning);
+        } finally {
+            lookup.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("does not claim a legacy cancellation succeeded just because the order was cancelled", async () => {
+        vi.stubEnv("BOXFOX_ENABLED", "true");
+        vi.stubEnv("BOXFOX_API_VERSION", "1");
+        try {
+            seedBoxfoxRetry({ externalId: "legacy", boxfoxVersion: 1, v3Submitted: false });
+            setStoredDoc("orders", "retry", { status: "cancelled" }, { merge: true });
+            const { retryFailedBoxfoxDeliveries } = await import("../src/routes");
+            await retryFailedBoxfoxDeliveries();
+            const warning = { status: "failed_terminal", externalId: "legacy", lastError: expect.stringContaining("unconfirmed") };
+            expect(getStoredDoc("orders", "retry")?.data.deliveryJob).toMatchObject(warning);
+            expect(getStoredDoc("deliveryJobs", "retry")?.data).toMatchObject(warning);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("keeps a failed courier cancellation visible on both job copies after cutover", async () => {
         vi.stubEnv("BOXFOX_ENABLED", "true");
         vi.stubEnv("BOXFOX_API_VERSION", "3");
