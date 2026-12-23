@@ -428,6 +428,8 @@ function makeQuery(collection: string, state?: {
     };
 }
 
+let failNextDeliveryEvent = false;
+
 function makeCollectionRef(collection: string) {
     return {
         doc(id: string) {
@@ -446,6 +448,10 @@ function makeCollectionRef(collection: string) {
             return makeQuery(collection).get();
         },
         async add(payload: StoredDoc) {
+            if (failNextDeliveryEvent && collection === "orderEvents" && payload.type === "delivery_status_reconciled") {
+                failNextDeliveryEvent = false;
+                throw new Error("Event store unavailable");
+            }
             const id = `generated_${++generatedIdCounter}`;
             setStoredDoc(collection, id, payload);
             return makeDocRef(collection, id);
@@ -2475,6 +2481,58 @@ describe("order and bootstrap guards", () => {
         }
     });
 
+    it("commits delivered status and customer erasure with the job even if event logging fails", async () => {
+        vi.stubEnv("BOXFOX_ENABLED", "true");
+        vi.stubEnv("BOXFOX_API_VERSION", "3");
+        const provider = await import("../src/lib/providers/boxfox");
+        const lookup = vi.spyOn(provider, "listBoxfoxOrders").mockResolvedValue({
+            list: [{ remoteId: "retry", sid: "v3:old", status: "DELIVERED" }],
+        });
+        try {
+            seedBoxfoxRetry();
+            setStoredDoc("orders", "retry", { userId: "deleted:test" }, { merge: true });
+            failNextDeliveryEvent = true;
+            const { retryFailedBoxfoxDeliveries } = await import("../src/routes");
+            await retryFailedBoxfoxDeliveries();
+            expect(failNextDeliveryEvent).toBe(false);
+            expect(getStoredDoc("deliveryJobs", "retry")?.data.status).toBe("delivered");
+            expect(getStoredDoc("orders", "retry")?.data).toMatchObject({
+                status: "delivered", deliveryJob: { status: "delivered" }, customerDataDeleted: true, deliveryAddress: null,
+            });
+        } finally {
+            failNextDeliveryEvent = false;
+            lookup.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("does not advance a dispatch if a return wins the commit race", async () => {
+        vi.stubEnv("BOXFOX_ENABLED", "true");
+        vi.stubEnv("BOXFOX_API_VERSION", "3");
+        const provider = await import("../src/lib/providers/boxfox");
+        let blocked!: () => void;
+        const waiting = new Promise<void>(resolve => { blocked = resolve; });
+        const lookup = vi.spyOn(provider, "listBoxfoxOrders").mockImplementation(async () => {
+            void holdTransactionCommits().waitUntilBlocked.then(blocked);
+            return { list: [{ remoteId: "retry", sid: "v3:old", status: "OUT_FOR_DELIVERY" }] };
+        });
+        try {
+            seedBoxfoxRetry();
+            const { retryFailedBoxfoxDeliveries } = await import("../src/routes");
+            const dispatch = retryFailedBoxfoxDeliveries();
+            await waiting;
+            setStoredDoc("deliveryJobs", "retry", { status: "failed_terminal", courierReturned: true, externalId: "v3:old" }, { merge: true });
+            await releaseTransactionCommits();
+            expect((await dispatch).recovered).toBe(0);
+            expect(getStoredDoc("orders", "retry")?.data.status).toBe("confirmed");
+            expect(listCollectionDocs("orderEvents").some(e => e.data.type === "order_status_auto_updated")).toBe(false);
+        } finally {
+            await releaseTransactionCommits();
+            lookup.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("leaves a paid 3.0-only address for the compatible worker after rollback", async () => {
         vi.stubEnv("BOXFOX_ENABLED", "true");
         vi.stubEnv("BOXFOX_API_VERSION", "1");
@@ -2625,7 +2683,7 @@ describe("order and bootstrap guards", () => {
         }
     });
 
-    it.each(["provisional", "confirmed", "refused", "refund"])("checks the latest %s courier ID before releasing stock", async scenario => {
+    it.each(["provisional", "confirmed", "refused", "refund", "lost-create"])("checks the latest %s courier ID before releasing stock", async scenario => {
         vi.stubEnv("BOXFOX_ENABLED", "true");
         vi.stubEnv("BOXFOX_API_VERSION", "3");
         const provider = await import("../src/lib/providers/boxfox");
@@ -2635,7 +2693,7 @@ describe("order and bootstrap guards", () => {
             return { deleted: true, sid: "v3:order" };
         });
         try {
-            const job = { provider: "boxfox", status: "pending", externalId: "v3:event", attempts: 1 };
+            const job = { provider: "boxfox", status: "pending", externalId: scenario === "lost-create" ? null : "v3:event", attempts: 1 };
             seedReleaseOrder("callback_cancel", { deliveryOption: "delivery", deliveryJob: job });
             if (scenario === "refund") {
                 const request = await app.inject({
@@ -2645,7 +2703,8 @@ describe("order and bootstrap guards", () => {
                 });
                 expect(request.statusCode).toBe(200);
             }
-            const current = scenario === "confirmed" ? { externalId: "v3:order", callbackOnly: false } : { callbackOnly: true };
+            const current = scenario === "confirmed" ? { externalId: "v3:order", callbackOnly: false }
+                : scenario === "lost-create" ? { v3Submitted: true } : { callbackOnly: true };
             setStoredDoc("deliveryJobs", "callback_cancel", { ...job, boxfoxVersion: 3, ...current });
             const response = await app.inject({
                 method: "PATCH", url: "/v1/admin/orders/callback_cancel/status",
@@ -2654,6 +2713,7 @@ describe("order and bootstrap guards", () => {
             });
             expect(response.statusCode).toBe(200);
             if (scenario === "confirmed") expect(remove).toHaveBeenCalledWith("v3:order", "callback_cancel", "order");
+            else if (scenario === "lost-create") expect(remove).toHaveBeenCalledWith("", "callback_cancel", "submission");
             else expect(remove).toHaveBeenCalledWith("v3:event", "callback_cancel", "callback");
             expect(getStoredDoc("products", "product_callback_cancel")?.data.stock).toEqual({ M: scenario === "refused" ? 3 : 4 });
             expect(getStoredDoc("orders", "callback_cancel")?.data.inventoryReserved).toBe(scenario === "refused");
@@ -2664,6 +2724,46 @@ describe("order and bootstrap guards", () => {
             const confirmed = { status: "cancelled", externalId: "v3:order" };
             expect(getStoredDoc("deliveryJobs", "callback_cancel")?.data).toMatchObject({ ...confirmed, callbackOnly: false });
             expect(getStoredDoc("orders", "callback_cancel")?.data.deliveryJob).toMatchObject(confirmed);
+        } finally {
+            remove.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it.each([null, "v3:order"])("requires admin verification to release an uncertain cancellation with ID %s", async externalId => {
+        vi.stubEnv("BOXFOX_ENABLED", "true");
+        vi.stubEnv("BOXFOX_API_VERSION", "3");
+        const provider = await import("../src/lib/providers/boxfox");
+        const remove = vi.spyOn(provider, "deleteBoxfoxOrder").mockRejectedValue(new Error("no confirmation"));
+        try {
+            const job = { provider: "boxfox", status: "pending", externalId, attempts: 1 };
+            seedReleaseOrder("hold", { deliveryOption: "delivery", deliveryJob: job });
+            setStoredDoc("deliveryJobs", "hold", { ...job, boxfoxVersion: 3, v3Submitted: true });
+            const response = await app.inject({
+                method: "PATCH", url: "/v1/admin/orders/hold/status",
+                headers: { authorization: "Bearer admin-token", "idempotency-key": "hold" },
+                payload: { status: "cancelled" },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(remove).toHaveBeenCalledWith(externalId || "", "hold", externalId ? "order" : "submission");
+            const verify = (key: string, token = "admin-token", expectedExternalId = externalId) => app.inject({
+                method: "POST", url: "/v1/admin/orders/hold/boxfox-cancellation",
+                headers: { authorization: "Bearer " + token, "idempotency-key": key },
+                payload: { expectedExternalId, verifiedCancelled: true, cancellationReference: "verified-ticket" },
+            });
+            expect((await verify("staff", "staff-token")).statusCode).toBe(403);
+            expect((await verify("stale", "admin-token", "v3:stale")).statusCode).toBe(409);
+            expect(getStoredDoc("products", "product_hold")?.data.stock).toEqual({ M: 3 });
+            expect((await verify("confirmed")).statusCode).toBe(200);
+            expect((await verify("confirmed")).statusCode).toBe(200);
+            expect((await verify("duplicate")).statusCode).toBe(409);
+            expect(remove).toHaveBeenCalledOnce();
+            expect(getStoredDoc("deliveryJobs", "hold")?.data).toMatchObject({
+                status: "cancelled", cancellationVerification: { verifiedBy: "admin_user", cancellationReference: "verified-ticket" },
+            });
+            expect(getStoredDoc("orders", "hold")?.data).toMatchObject({ inventoryReserved: false, deliveryJob: { status: "cancelled" } });
+            expect(getStoredDoc("products", "product_hold")?.data.stock).toEqual({ M: 4 });
+            expect(listCollectionDocs("auditLogs").filter(e => e.data.action === "boxfox_cancellation_verified")).toHaveLength(1);
         } finally {
             remove.mockRestore();
             vi.unstubAllEnvs();

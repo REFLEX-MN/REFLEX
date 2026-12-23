@@ -188,8 +188,11 @@ export async function createOrder(config: Config, input: BoxfoxOrderInput, befor
     return { sid: orderRef + created.data.id };
 }
 
-export async function deleteOrder(config: Config, sid: string, remoteId: string | undefined, source: "order" | "callback") {
-    if (!sid.startsWith(orderRef) || sid.length === orderRef.length) {
+export async function deleteOrder(config: Config, sid: string, remoteId: string | undefined, source: "order" | "callback" | "submission") {
+    const validHandle = source === "submission"
+        ? !sid && Boolean(remoteId)
+        : sid.startsWith(orderRef) && sid.length > orderRef.length;
+    if (!validHandle) {
         badRequest("boxfox_order_invalid", "Cannot cancel a legacy order through Boxfox 3.0");
     }
     // A callback SID may identify an event. Only an order ID from this store can target a delete.

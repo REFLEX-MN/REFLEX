@@ -112,6 +112,21 @@ describe("Boxfox 3.0", () => {
         }));
     });
 
+    it("recovers a lost submission only from a unique matching store listing", async () => {
+        login();
+        fetchMock.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json([]));
+        await expect(provider.deleteBoxfoxOrder("", input.remoteId, "submission"))
+            .rejects.toMatchObject({ code: "boxfox_order_mismatch" });
+        expect(fetchMock.mock.calls.some(([url]) => url === base + "/orders/delete")).toBe(false);
+        listForCancellation();
+        fetchMock.mockResolvedValueOnce(Response.json({ deleted: 1 }));
+        await expect(provider.deleteBoxfoxOrder("", input.remoteId, "submission"))
+            .resolves.toMatchObject({ deleted: true, sid: "v3:abc" });
+        expect(fetchMock).toHaveBeenLastCalledWith(base + "/orders/delete", expect.objectContaining({
+            body: JSON.stringify({ ids: ["abc"] }),
+        }));
+    });
+
     it("refuses to delete a delivery already out with the courier", async () => {
         login();
         const row = { id: "abc", storeId: "store-a", comment: "[REFLEX_ORDER_ID:ref-1]", status: "OUT_FOR_DELIVERY" };
@@ -120,11 +135,11 @@ describe("Boxfox 3.0", () => {
         expect(fetchMock.mock.calls.some(([url]) => url === base + "/orders/delete")).toBe(false);
     });
 
-    it("never resolves a callback to an ambiguous store order", async () => {
+    it.each(["callback", "submission"] as const)("never resolves a %s to an ambiguous store order", async source => {
         login();
         const row = { id: "abc", storeId: "store-a", comment: "[REFLEX_ORDER_ID:ref-1]", status: "CREATED" };
         fetchMock.mockResolvedValueOnce(Response.json([row])).mockResolvedValueOnce(Response.json([{ ...row, id: "def" }]));
-        await expect(provider.deleteBoxfoxOrder("v3:event-id", input.remoteId, "callback"))
+        await expect(provider.deleteBoxfoxOrder(source === "submission" ? "" : "v3:event-id", input.remoteId, source))
             .rejects.toMatchObject({ code: "boxfox_order_mismatch" });
         expect(fetchMock.mock.calls.some(([url]) => url === base + "/orders/delete")).toBe(false);
     });
@@ -199,6 +214,7 @@ describe("Boxfox 3.0", () => {
     it("blocks 3.0 cancellation and regional IDs on legacy rollback", async () => {
         vi.stubEnv("BOXFOX_API_VERSION", "1");
         await expect(provider.deleteBoxfoxOrder("v3:abc", input.remoteId)).rejects.toMatchObject({ code: "boxfox_order_invalid" });
+        await expect(provider.deleteBoxfoxOrder("", input.remoteId, "submission")).rejects.toMatchObject({ code: "boxfox_order_invalid" });
         await expect(provider.createBoxfoxOrder({ ...input, horooId: 10001 })).rejects.toMatchObject({ code: "boxfox_area_invalid" });
         expect(fetchMock).not.toHaveBeenCalled();
     });
