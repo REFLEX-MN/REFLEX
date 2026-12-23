@@ -1,5 +1,6 @@
 package mn.reflex.core.data.repository
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -15,6 +16,7 @@ import mn.reflex.core.domain.model.Category
 import mn.reflex.core.domain.model.HomeCatalog
 import mn.reflex.core.domain.model.HomeSettings
 import mn.reflex.core.domain.model.Product
+import mn.reflex.core.domain.repository.ProductLoadState
 import mn.reflex.core.domain.repository.ProductRepository
 import mn.reflex.core.network.algolia.AlgoliaDataSource
 import javax.inject.Inject
@@ -27,6 +29,9 @@ class ProductRepositoryImpl @Inject constructor(
     private val catalogProductsApiClient: CatalogProductsApiClient,
     private val catalogDiskCache: CatalogDiskCache
 ) : ProductRepository {
+
+    private val loadState = MutableStateFlow(ProductLoadState.LOADING)
+    override val productLoadState = loadState.asStateFlow()
 
     private val products = MutableStateFlow<List<Product>>(emptyList())
     private val categories = MutableStateFlow<List<Category>>(emptyList())
@@ -124,12 +129,25 @@ class ProductRepositoryImpl @Inject constructor(
     private suspend fun refreshProducts(force: Boolean) {
         productsFetchMutex.withLock {
             hydrateProductsFromDisk()
-            if (!force && lastProductsFetchAtMillis > 0 && !isProductsStale()) return
+            if (!force && lastProductsFetchAtMillis > 0 && !isProductsStale()) {
+                loadState.value = ProductLoadState.LOADED
+                return
+            }
 
-            val fetched = runCatching { catalogProductsApiClient.fetchProducts() }
-                .getOrElse { return@withLock }
+            val previous = loadState.value
+            loadState.value = ProductLoadState.LOADING
+            val fetched = try {
+                catalogProductsApiClient.fetchProducts()
+            } catch (error: CancellationException) {
+                loadState.value = if (previous == ProductLoadState.LOADING) ProductLoadState.FAILED else previous
+                throw error
+            } catch (_: Exception) {
+                loadState.value = ProductLoadState.FAILED
+                return@withLock
+            }
             val savedAtMillis = now()
             products.value = fetched
+            loadState.value = ProductLoadState.LOADED
             lastProductsFetchAtMillis = savedAtMillis
             catalogDiskCache.saveProducts(fetched, savedAtMillis)
         }

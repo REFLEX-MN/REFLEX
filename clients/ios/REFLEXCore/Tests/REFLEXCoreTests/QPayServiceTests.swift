@@ -381,6 +381,92 @@ final class QPayServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testCancelledLatePaymentNeverCompletesOrReplacesTheCart() async throws {
+        for operation in ["resume", "cancel", "poll"] {
+            let defaults = makeDefaults()
+            let original = makeService(client: QPayMockAPIClient(), defaults: defaults)
+            _ = try await checkout(original)
+            if operation == "resume" {
+                _ = try await original.getCheckoutStatus(orderId: "order-1")
+            }
+            let client = QPayMockAPIClient(statusPaymentStatus: "paid", statusOrderStatus: "cancelled")
+            let service = makeService(client: client, defaults: defaults)
+            do {
+                switch operation {
+                case "resume": _ = try await checkout(service)
+                case "cancel": _ = try await service.cancelCheckout(orderId: "order-1")
+                default:
+                    var poll = service.pollCheckoutStatus(orderId: "order-1").makeAsyncIterator()
+                    _ = try await poll.next()?.get()
+                }
+                XCTFail("A cancelled paid order must report its pending refund via \(operation)")
+            } catch QPayError.refundPending(let orderId) {
+                XCTAssertEqual(orderId, "order-1")
+            }
+            let store = CheckoutAttemptStore(defaults: defaults)
+            XCTAssertNil(store.paidAttempt(userId: "customer-1"))
+            XCTAssertNil(store.pendingOrderId(userId: "customer-1"))
+            let requests = await client.requests
+            XCTAssertEqual(requests.count, 1)
+            XCTAssertFalse(requests.contains { $0.path.hasSuffix("/checkout/qpay") })
+        }
+    }
+
+    @MainActor
+    func testRecoveryWithoutAQuoteCanOnlyCompleteAnExistingPayment() async throws {
+        let defaults = makeDefaults()
+        let client = QPayMockAPIClient()
+        _ = try await checkout(makeService(client: client, defaults: defaults), couponIds: ["c1"])
+        let service = makeService(client: client, defaults: defaults)
+        let recovered = try await service.recoverExistingPayment(customerId: "customer-1")
+        let order = try XCTUnwrap(recovered)
+        try service.completeCheckout(order: order, customerId: "customer-1")
+        let purchase = AnalyticsService.purchaseParameters(for: order)
+        let line = try XCTUnwrap((purchase["items"] as? [[String: Any]])?.first)
+        XCTAssertEqual(line["item_id"] as? String, "dress".deterministicUUID.uuidString)
+        XCTAssertEqual(line["quantity"] as? Int, 1)
+        XCTAssertEqual(line["price"] as? Double, 120000)
+        let paths = await client.requests.map(\.path)
+        XCTAssertEqual(paths, ["/v1/orders/checkout/qpay", "/v1/orders/order-1/payment-status", "/v1/orders/order-1"])
+    }
+
+    @MainActor
+    func testCancelAfterPaymentRecoversAndCompletesTheOriginalCheckout() async throws {
+        let alreadyPaid = BackendAPIError.server(
+            statusCode: 409,
+            response: BackendErrorResponse(error: "Payment was already completed", code: "order_already_paid", details: nil)
+        )
+        let client = QPayMockAPIClient(cancelErrors: [alreadyPaid])
+        let service = makeService(client: client, defaults: makeDefaults())
+        _ = try await checkout(service)
+        let recovered = try await service.cancelCheckout(orderId: "order-1")
+        let order = try XCTUnwrap(recovered)
+        XCTAssertEqual(order.id, "order-1")
+        try service.completeCheckout(order: order, customerId: "customer-1")
+        XCTAssertNil(service.currentInvoice)
+    }
+
+    @MainActor
+    func testDeadlineChecksTheServerAndCanRecoverAfterAConnectionFailure() async throws {
+        let client = QPayMockAPIClient(statusErrors: [.transport("Offline")])
+        let service = makeService(client: client, defaults: makeDefaults())
+        _ = try await checkout(service)
+        var offline = service.pollCheckoutStatus(orderId: "order-1", expiresAt: .distantPast).makeAsyncIterator()
+        guard case .failure(.networkError) = await offline.next() else {
+            return XCTFail("A failed check must not be shown as an expired invoice")
+        }
+        let end = await offline.next()
+        XCTAssertNil(end)
+        var retry = service.pollCheckoutStatus(orderId: "order-1", expiresAt: .distantPast).makeAsyncIterator()
+        guard case .success(let status) = await retry.next() else {
+            return XCTFail("The payment can be confirmed after the local deadline")
+        }
+        XCTAssertTrue(status.isPaid)
+        let order = try await service.getCheckoutOrder(orderId: "order-1")
+        try service.completeCheckout(order: order, customerId: "customer-1")
+    }
+
+    @MainActor
     func testCancelledCheckoutStartsANewAttempt() async throws {
         let client = QPayMockAPIClient()
         let service = makeService(client: client, defaults: makeDefaults())

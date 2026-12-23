@@ -60,6 +60,11 @@ final class CheckoutAttemptStore {
         return attempt.fingerprint == (try Self.fingerprint(userId: userId, request: request)) ? nil : orderId
     }
 
+    func pendingOrderId(userId: String) -> String? {
+        guard let attempt = current, attempt.userId == userId else { return nil }
+        return attempt.orderId
+    }
+
     func recordOrder(_ orderId: String, key: String) throws {
         guard var attempt = current, attempt.key == key else { return }
         attempt.orderId = orderId

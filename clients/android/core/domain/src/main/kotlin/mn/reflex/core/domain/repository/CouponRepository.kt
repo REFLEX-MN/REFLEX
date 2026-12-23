@@ -21,9 +21,8 @@ import mn.reflex.core.domain.model.cartQuoteKey
 import mn.reflex.core.domain.model.claimedIds
 
 /**
- * Coupon cards, claims and cart quotes for the signed-in customer. Every call
- * degrades quietly: a backend without the coupon routes leaves [coupons] empty
- * and quotes null, so the coupon UI stays hidden.
+ * Coupon cards, claims and cart quotes for the signed-in customer. A failed
+ * quote blocks checkout even when the list of claimed coupons is empty.
  */
 interface CouponRepository {
     /** Live coupons for the current viewer. Never holds another customer's list. */
@@ -72,7 +71,8 @@ fun CouponRepository.cartQuotes(
     }
     // A fresh list may add claimed coupons; that changes the key and re-quotes.
     refresh()
-    emit(input.key to CartQuote(input.key, quote(input.items, input.deliveryOption)))
+    val quote = quote(input.items, input.deliveryOption)
+    emit(input.key to CartQuote(input.key, quote, failed = quote == null))
 }
 
 private data class QuoteInput(

@@ -89,7 +89,7 @@ class CouponRepositoryImpl internal constructor(
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
-            // A failed or missing quote counts as no coupons, at full price.
+            // cartQuotes marks this request as failed so checkout can retry.
             null
         }
     }

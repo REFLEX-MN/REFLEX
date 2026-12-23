@@ -15,11 +15,7 @@ enum AdminOrderNotificationPresenter {
         // Built here, not as a default argument: default arguments run
         // nonisolated and the live service init is main-actor isolated.
         let orderService = orderService ?? LiveAdminOrderService()
-        if let order = try? await orderService.fetchOrder(id: orderId) {
-            return order
-        }
-        let orders = try? await orderService.fetchAllOrders()
-        return orders?.first(where: { $0.id == orderId })
+        return try? await orderService.fetchOrder(id: orderId)
     }
 }
 
@@ -53,7 +49,7 @@ struct AdminOrderNotificationSheetModifier: ViewModifier {
                 NavigationStack {
                     // Status changes here must refresh the Orders tab too.
                     AdminOrderDetailView(order: item.order) {
-                        appState.ordersDidChange()
+                        appState.orderDidChange(id: item.id)
                     }
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {

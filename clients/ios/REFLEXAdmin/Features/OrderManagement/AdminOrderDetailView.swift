@@ -703,8 +703,16 @@ private struct RefundRequestSheet: View {
     @State private var amountText = ""
     @State private var externalReference = ""
 
+    private var refundAmount: Int? {
+        let maximum = existingRequest?.amount ?? order.total
+        guard let amount = AdminRefundRequestInput.parseAmount(amountText, maximum: maximum),
+              existingRequest == nil || Double(amount) == maximum else { return nil }
+        return amount
+    }
+
     private var isValid: Bool {
-        !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        refundAmount != nil
+            && !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !externalReference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -756,6 +764,7 @@ private struct RefundRequestSheet: View {
 
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isSubmitting ? "Илгээж байна..." : (existingRequest == nil ? "Үүсгэх" : "Хадгалах")) {
+                        guard let refundAmount else { return }
                         Task {
                             await onSubmit(
                                 AdminRefundRequestInput(
@@ -764,7 +773,7 @@ private struct RefundRequestSheet: View {
                                     notes: notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                         ? nil
                                         : notes.trimmingCharacters(in: .whitespacesAndNewlines),
-                                    amount: Double(amountText.trimmingCharacters(in: .whitespacesAndNewlines)),
+                                    amount: refundAmount,
                                     externalReference: externalReference.trimmingCharacters(in: .whitespacesAndNewlines)
                                 )
                             )

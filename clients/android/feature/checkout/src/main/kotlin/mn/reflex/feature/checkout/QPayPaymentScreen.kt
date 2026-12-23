@@ -108,7 +108,17 @@ fun QPayPaymentScreen(
         label = "qpayContentOffset"
     )
 
-    if (bankAppPrompt != null) {
+    if (uiState.statusUnknown && !uiState.isPolling) {
+        ReflexAlertDialog(
+            title = "Төлбөр",
+            message = "Төлбөрийн төлөв тодорхойгүй байна.",
+            confirmText = "Дахин шалгах",
+            onConfirm = viewModel::retryStatusCheck,
+            dismissText = "Буцах",
+            onDismissAction = onCancel,
+            onDismissRequest = onCancel
+        )
+    } else if (bankAppPrompt != null) {
         ReflexAlertDialog(
             onDismissRequest = viewModel::consumeBankAppPrompt,
             title = "${bankAppPrompt.name} апп",
@@ -176,7 +186,8 @@ fun QPayPaymentScreen(
         val showsPinnedCancel = uiState.completionResult == null &&
             !uiState.isFinalizingOrder &&
             !uiState.isPaid &&
-            !uiState.isTimeout &&
+            !uiState.isClosed &&
+            !uiState.statusUnknown &&
             uiState.error == null
 
         Box(
@@ -216,6 +227,12 @@ fun QPayPaymentScreen(
                             Spacer(Modifier.height(ReflexTheme.spacing.lg))
 
                     when {
+                        uiState.statusUnknown -> {
+                            if (uiState.isPolling) {
+                                Text("Төлбөр шалгаж байна...", color = ReflexColors.TextSecondary, fontSize = 14.sp)
+                            }
+                        }
+
                         uiState.isFinalizingOrder -> {
                             ReflexLoadingSpinner(
                                 color = ReflexColors.TextPrimary,
@@ -267,9 +284,9 @@ fun QPayPaymentScreen(
                             )
                         }
 
-                        uiState.isTimeout -> {
+                        uiState.isClosed -> {
                             Text(
-                                "Төлбөрийн хугацаа дууссан",
+                                uiState.error.orEmpty(),
                                 fontSize = 16.sp,
                                 color = ReflexColors.TextSecondary
                             )

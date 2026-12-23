@@ -204,6 +204,76 @@ final class AdminStoreTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testOrderAdvanceRefreshesOnlyTheChangedRow() async {
+        let order = makeOrder(status: .confirmed)
+        let service = MockOrderService(orders: [order, makeOrder(id: "other")])
+        let store = OrderListStore(orderService: service)
+        await store.loadIfNeeded()
+        service.orders = [makeOrder(id: order.id, status: .shipped)]
+
+        let success = await store.advance(order: order, to: .shipped)
+
+        XCTAssertTrue(success)
+        XCTAssertEqual(service.orderListFetchCount, 1)
+        XCTAssertEqual(store.orders.first { $0.id == order.id }?.status, .shipped)
+        XCTAssertTrue(store.orders.contains { $0.id == "other" })
+    }
+
+    @MainActor
+    func testOrderChangeDuringListLoadSurvivesOlderSnapshot() async {
+        let order = makeOrder(status: .confirmed)
+        let service = MockOrderService(orders: [order, makeOrder(id: "other")])
+        let store = OrderListStore(orderService: service)
+        service.beforeReturningOrders = {
+            service.orders = [makeOrder(id: order.id, status: .shipped)]
+            await store.refreshOrder(id: order.id)
+        }
+        defer { service.beforeReturningOrders = nil }
+
+        await store.loadIfNeeded()
+
+        XCTAssertEqual(store.orders.first { $0.id == order.id }?.status, .shipped)
+        XCTAssertTrue(store.orders.contains { $0.id == "other" })
+        XCTAssertEqual(service.orderListFetchCount, 1)
+    }
+
+    @MainActor
+    func testOlderRowResponseCannotUndoNewerListReload() async {
+        let order = makeOrder(status: .confirmed)
+        let service = MockOrderService(orders: [order])
+        let store = OrderListStore(orderService: service)
+        await store.loadIfNeeded()
+        service.beforeReturningOrder = {
+            service.beforeReturningOrder = nil
+            service.orders = [makeOrder(id: order.id, status: .shipped)]
+            await store.reload()
+        }
+        defer { service.beforeReturningOrder = nil }
+
+        await store.refreshOrder(id: order.id)
+
+        XCTAssertEqual(store.orders.first?.status, .shipped)
+    }
+
+    @MainActor
+    func testRowOverlappingReloadPicksUpChangeAfterListSnapshot() async {
+        let order = makeOrder(status: .confirmed)
+        let service = MockOrderService(orders: [order])
+        let store = OrderListStore(orderService: service)
+        await store.loadIfNeeded()
+        service.beforeReturningOrder = {
+            service.beforeReturningOrder = nil
+            await store.reload()
+            service.orders = [makeOrder(id: order.id, status: .shipped)]
+        }
+
+        await store.refreshOrder(id: order.id)
+
+        XCTAssertEqual(store.orders.first?.status, .shipped)
+        XCTAssertEqual(service.orderListFetchCount, 2)
+    }
+
     func testOrderAdvanceReloadFailureRequiresRefreshBeforeMoreActions() async {
         let order = makeOrder(status: .confirmed, paymentStatus: .paid)
         let service = MockOrderService(orders: [order])
@@ -284,7 +354,7 @@ final class AdminStoreTests: XCTestCase {
             service.paymentUpdateResult = makeOrder(status: .delivered, paymentStatus: paymentStatus)
             let store = await MainActor.run { OrderDetailStore(order: order, orderService: service) }
             let created = await store.createRefundRequest(for: order, input: AdminRefundRequestInput(
-                orderId: order.id, reason: "Return", externalReference: "LOCAL-REFUND"
+                orderId: order.id, reason: "Return", amount: Int(order.total), externalReference: "LOCAL-REFUND"
             ))
             XCTAssertTrue(created)
 

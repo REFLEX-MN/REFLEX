@@ -346,11 +346,13 @@ function listCollectionDocs(collection: string) {
 function makeQuery(collection: string, state?: {
     filters?: Array<{ field: string; op: string; value: unknown }>;
     limit?: number;
+    afterId?: string;
     orderBy?: { field: string; direction: "asc" | "desc" };
 }) {
     const nextState = {
         filters: state?.filters || [],
         limit: state?.limit,
+        afterId: state?.afterId,
         orderBy: state?.orderBy,
     };
 
@@ -362,6 +364,9 @@ function makeQuery(collection: string, state?: {
                 ...nextState,
                 filters: [...nextState.filters, { field, op, value }],
             });
+        },
+        startAfter(doc: { id: string }) {
+            return makeQuery(collection, { ...nextState, afterId: doc.id });
         },
         limit(limit: number) {
             return makeQuery(collection, {
@@ -406,6 +411,9 @@ function makeQuery(collection: string, state?: {
                 });
             }
 
+            if (nextState.afterId) {
+                entries = entries.slice(entries.findIndex((entry) => entry.id === nextState.afterId) + 1);
+            }
             if (typeof nextState.limit === "number") {
                 entries = entries.slice(0, nextState.limit);
             }
@@ -2047,6 +2055,9 @@ describe("order and bootstrap guards", () => {
             id: "order_1",
             paymentStatus: "expired",
         });
+        expect(deletedQPayInvoiceIds).toEqual(["invoice_1"]);
+        expect(checkedQPayInvoiceIds).toEqual(["invoice_1", "invoice_1"]);
+        expect(response.json().status).toBe("cancelled");
         expect(getStoredDoc("products", "product_1")?.data.stock).toEqual({ M: 1 });
         expect(getStoredDoc("orders", "order_1")?.data).toMatchObject({
             paymentStatus: "expired",
@@ -2158,7 +2169,7 @@ describe("order and bootstrap guards", () => {
         });
         expect(getStoredDoc("payments", "order_1")?.data.status).toBe("expired");
         if (includeFailures) {
-            expect(checkedQPayInvoiceIds).toEqual(["invoice_failed", "invoice_1"]);
+            expect(checkedQPayInvoiceIds).toEqual(["invoice_failed", "invoice_1", "invoice_1"]);
             expect(getStoredDoc("orders", "order_failed")?.data).toMatchObject({ paymentStatus: "awaiting_payment", inventoryReserved: true });
             expect(getStoredDoc("orders", "pickup_expired")?.data).toMatchObject({ status: "cancelled", inventoryReserved: false });
         }
@@ -3123,7 +3134,7 @@ describe("order and bootstrap guards", () => {
         const order = seedReleaseOrder(`refund_${orderStatus}`, { status: orderStatus });
         const requested = await app.inject({ method: "POST", url: `/v1/admin/orders/${order.orderId}/refund-request`,
             headers: { authorization: "Bearer admin-token", "idempotency-key": "refund_request" },
-            payload: { reason: "returned_goods", externalReference: "local-settlement" },
+            payload: { reason: "returned_goods", amount: 25000, externalReference: "local-settlement" },
         });
         expect(requested.statusCode).toBe(200);
         for (const key of ["settle_refund", "repeat_settlement"]) {
@@ -3179,7 +3190,7 @@ describe("order and bootstrap guards", () => {
         setStoredDoc("payments", order.orderId, { userId: deletedUserId }, { merge: true });
         const requested = await app.inject({ method: "POST", url: `/v1/admin/orders/${order.orderId}/refund-request`,
             headers: { authorization: "Bearer admin-token", "idempotency-key": "deleted_refund_request" },
-            payload: { reason: "returned_goods", externalReference: "local-deleted-customer-settlement" },
+            payload: { reason: "returned_goods", amount: 25000, externalReference: "local-deleted-customer-settlement" },
         });
         expect(requested.statusCode).toBe(200);
         for (const key of ["deleted_refund_confirm", "deleted_refund_repeat"]) {
@@ -3430,7 +3441,7 @@ describe("order and bootstrap guards", () => {
         expect(getStoredDoc("products", "product_1")?.data.stock).toEqual({ M: 0 });
     });
 
-    it.each([0, 25001])("rejects an invalid refund amount of %i", async (amount) => {
+    it.each([undefined, null, 0, 25001])("rejects an invalid refund amount of %s", async (amount) => {
         setStoredDoc("orders", "order_1", {
             id: "order_1",
             userId: "customer_one",
@@ -4102,6 +4113,120 @@ describe("order and bootstrap guards", () => {
                 headers: { authorization: "Bearer customer-one-token", "idempotency-key": key },
             });
         }
+
+        it("keeps the account intact if an expired invoice is only partially paid", async () => {
+            setStoredDoc("users", "customer_one", { role: "customer" });
+            const order = seedOpenOrder("partial", { paymentStatus: "expired", inventoryReserved: false });
+            markQPayInvoicePaid(1000);
+            const response = await app.inject({
+                method: "DELETE", url: "/v1/me", headers: { authorization: "Bearer customer-one-token" },
+            });
+
+            expect(response.statusCode).toBe(409);
+            expect(response.json().code).toBe("order_settlement_pending");
+            expect(getStoredDoc("users", "customer_one")).toBeDefined();
+            expect(getStoredDoc("orders", order.orderId)?.data.userId).toBe("customer_one");
+        });
+
+        it.each(["status", "reconciler"])("releases failed orders with missing invoices after expiry via %s", async (source) => {
+            const order = seedOpenOrder("failed_expiry", { paymentStatus: "failed" });
+            setStoredDoc("orders", order.orderId, { paymentSession: expiredSession(order.invoiceId) }, { merge: true });
+            missingQPayInvoiceIds.add(order.invoiceId);
+            if (source === "status") {
+                const response = await app.inject({
+                    method: "GET", url: `/v1/orders/${order.orderId}/payment-status`,
+                    headers: { authorization: "Bearer customer-one-token" },
+                });
+                expect(response.statusCode).toBe(200);
+            } else {
+                const { reconcilePendingPayments } = await import("../src/routes");
+                await reconcilePendingPayments();
+            }
+            expect(getStoredDoc("orders", order.orderId)?.data).toMatchObject({
+                status: "cancelled", paymentStatus: "expired", inventoryReserved: false,
+            });
+            expect(getStoredDoc("products", order.productId)?.data.stock).toEqual({ M: 4 });
+        });
+
+        it("pages past failed invoice closures and returns to retry them", async () => {
+            const blocked = seedOpenOrder("blocked");
+            setStoredDoc("orders", blocked.orderId, { paymentSession: expiredSession(blocked.invoiceId) }, { merge: true });
+            const paid = seedOpenOrder("later");
+            const { reconcilePendingPayments } = await import("../src/routes");
+
+            failedDeleteInvoiceIds.add(blocked.invoiceId);
+            await reconcilePendingPayments(1);
+            expect(getStoredDoc("orders", blocked.orderId)?.data.inventoryReserved).toBe(true);
+
+            markQPayInvoicePaid(25000);
+            await reconcilePendingPayments(1);
+            expect(checkedQPayInvoiceIds).toEqual([blocked.invoiceId, paid.invoiceId]);
+            expect(getStoredDoc("orders", paid.orderId)?.data.paymentStatus).toBe("paid");
+            expect(getStoredDoc("orders", blocked.orderId)?.data.inventoryReserved).toBe(true);
+
+            missingQPayInvoiceIds.add(blocked.invoiceId);
+            await reconcilePendingPayments(1);
+            expect(getStoredDoc("orders", blocked.orderId)?.data.inventoryReserved).toBe(false);
+        });
+
+        it("holds stock through a failed expiry delete and honors payment during the retry", async () => {
+            const order = seedOpenOrder("expiry_race");
+            setStoredDoc("orders", order.orderId, { paymentSession: expiredSession(order.invoiceId) }, { merge: true });
+            failedDeleteInvoiceIds.add(order.invoiceId);
+            const { reconcilePendingPayments } = await import("../src/routes");
+
+            expect(await reconcilePendingPayments()).toEqual({ checked: 1, finalized: 0, expired: 0 });
+            expect(getStoredDoc("orders", order.orderId)?.data).toMatchObject({ inventoryReserved: true, paymentStatus: "awaiting_payment" });
+            expect(getStoredDoc("products", order.productId)?.data.stock).toEqual({ M: 3 });
+
+            failedDeleteInvoiceIds.clear();
+            paidDuringDeleteInvoiceIds.add(order.invoiceId);
+            expect(await reconcilePendingPayments()).toEqual({ checked: 1, finalized: 1, expired: 0 });
+            expect(getStoredDoc("orders", order.orderId)?.data).toMatchObject({ status: "confirmed", paymentStatus: "paid", inventoryReserved: true });
+            expect(getStoredDoc("products", order.productId)?.data.stock).toEqual({ M: 3 });
+        });
+
+        it("drains released unpaid orders once without returning stock twice", async () => {
+            const legacy = seedOpenOrder("legacy", { paymentStatus: "expired", inventoryReserved: false });
+            const noInvoice = seedOpenOrder("no_invoice", { paymentStatus: "expired", inventoryReserved: false, paymentSession: null });
+            const { reconcilePendingPayments } = await import("../src/routes");
+
+            expect(await reconcilePendingPayments()).toEqual({ checked: 2, finalized: 0, expired: 2 });
+            expect(await reconcilePendingPayments()).toEqual({ checked: 0, finalized: 0, expired: 0 });
+            expect(deletedQPayInvoiceIds).toEqual([legacy.invoiceId]);
+            expect(checkedQPayInvoiceIds).toEqual([legacy.invoiceId, legacy.invoiceId]);
+            for (const order of [legacy, noInvoice]) {
+                expect(getStoredDoc("orders", order.orderId)?.data.status).toBe("cancelled");
+                expect(getStoredDoc("products", order.productId)?.data.stock).toEqual({ M: 3 });
+            }
+        });
+
+        it.each(["webhook", "reconciler"])("records one refund from the %s after legacy expiry released the last unit", async (caller) => {
+            const order = seedOpenOrder("late_paid", { paymentStatus: "expired", inventoryReserved: false });
+            setStoredDoc("products", order.productId, { stock: { M: 0 } }, { merge: true });
+            markQPayInvoicePaid(25000);
+            const { reconcilePendingPayments } = await import("../src/routes");
+            if (caller === "reconciler") {
+                expect(await reconcilePendingPayments()).toEqual({ checked: 1, finalized: 1, expired: 0 });
+            }
+            const notify = () => app.inject({
+                method: "POST",
+                url: "/v1/webhooks/qpay",
+                headers: { "x-webhook-secret": "qpay-test-secret" },
+                payload: { sender_invoice_no: order.orderId, invoice_id: order.invoiceId },
+            });
+            expect((await notify()).statusCode).toBe(200);
+            expect((await notify()).statusCode).toBe(200);
+            expect(await reconcilePendingPayments()).toEqual({ checked: 0, finalized: 0, expired: 0 });
+            const refundRequest = { amount: 25000, status: "requested" };
+            expect(getStoredDoc("orders", order.orderId)?.data).toMatchObject({
+                status: "cancelled", paymentStatus: "paid", inventoryReserved: false, refundRequest,
+            });
+            expect(getStoredDoc("payments", order.orderId)?.data).toMatchObject({ status: "paid", refundRequest });
+            expect(getStoredDoc("products", order.productId)?.data.stock).toEqual({ M: 0 });
+            expect(listCollectionDocs("orderEvents").filter((doc) => doc.data.type === "refund_requested_automatically")).toHaveLength(1);
+            expect((await checkout("new-after-late-payment")).statusCode).toBe(200);
+        });
 
         it("refuses a new checkout when the earlier invoice was paid", async () => {
             const earlier = seedOpenOrder("earlier_paid");

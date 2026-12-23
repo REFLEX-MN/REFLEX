@@ -131,23 +131,27 @@ public enum AnalyticsService {
         ])
     }
 
-    public static func trackPurchase(orderId: String, total: Decimal, items: [CartItem]) {
-        let purchaseItems = items.map { item in
+    public static func trackPurchase(order: Order) {
+        logEvent(AnalyticsEventPurchase, parameters: purchaseParameters(for: order))
+    }
+
+    static func purchaseParameters(for order: Order) -> [String: Any] {
+        let purchaseItems = order.items.map { item in
             [
-                AnalyticsParameterItemID: item.product.id.uuidString,
-                AnalyticsParameterItemName: item.product.name,
-                AnalyticsParameterItemVariant: item.variant.size.rawValue,
+                AnalyticsParameterItemID: item.productId.uuidString,
+                AnalyticsParameterItemName: item.productName,
+                AnalyticsParameterItemVariant: item.size,
                 AnalyticsParameterQuantity: item.quantity,
-                AnalyticsParameterPrice: NSDecimalNumber(decimal: item.product.salePrice ?? item.product.price).doubleValue
+                AnalyticsParameterPrice: NSDecimalNumber(decimal: item.price).doubleValue
             ] as [String: Any]
         }
 
-        logEvent(AnalyticsEventPurchase, parameters: [
-            AnalyticsParameterTransactionID: orderId,
-            AnalyticsParameterValue: NSDecimalNumber(decimal: total).doubleValue,
+        return [
+            AnalyticsParameterTransactionID: order.id,
+            AnalyticsParameterValue: NSDecimalNumber(decimal: order.total).doubleValue,
             AnalyticsParameterCurrency: "MNT",
             AnalyticsParameterItems: purchaseItems
-        ])
+        ]
     }
 
     // MARK: - Search Events

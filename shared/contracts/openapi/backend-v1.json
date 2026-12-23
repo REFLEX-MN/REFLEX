@@ -15247,6 +15247,573 @@
         }
       }
     },
+    "/v1/admin/orders/{orderId}": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[^/]+$"
+            },
+            "in": "path",
+            "name": "orderId",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "userId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "phone": {
+                      "type": "string",
+                      "pattern": "^(\\+976)?\\d{8}$"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "productId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          },
+                          "productName": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "productImageUrl": {
+                            "type": "string",
+                            "format": "uri",
+                            "nullable": true
+                          },
+                          "lineCode": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "size": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "color": {
+                            "type": "string",
+                            "minLength": 1,
+                            "nullable": true
+                          },
+                          "unitPrice": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "quantity": {
+                            "type": "integer",
+                            "exclusiveMinimum": true,
+                            "minimum": 0
+                          },
+                          "preorder": {
+                            "type": "boolean",
+                            "default": false
+                          }
+                        },
+                        "required": [
+                          "productId",
+                          "productName",
+                          "size",
+                          "unitPrice",
+                          "quantity"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "deliveryOption": {
+                      "type": "string",
+                      "enum": [
+                        "delivery",
+                        "pickup"
+                      ]
+                    },
+                    "deliveryAddress": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "city": {
+                          "type": "string",
+                          "default": "Улаанбаатар"
+                        },
+                        "district": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "districtId": {
+                          "type": "integer",
+                          "exclusiveMinimum": true,
+                          "minimum": 0,
+                          "nullable": true
+                        },
+                        "khoroo": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "horooId": {
+                          "type": "integer",
+                          "exclusiveMinimum": true,
+                          "minimum": 0,
+                          "nullable": true
+                        },
+                        "building": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "apartment": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "phone": {
+                          "type": "string",
+                          "pattern": "^(\\+976)?\\d{8}$",
+                          "nullable": true
+                        },
+                        "notes": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "isDefault": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "formatted": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "district",
+                        "khoroo",
+                        "building",
+                        "apartment"
+                      ],
+                      "additionalProperties": false,
+                      "nullable": true
+                    },
+                    "notes": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "subtotal": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "deliveryFee": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "discount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "default": 0
+                    },
+                    "appliedCoupons": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "couponId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          },
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "amount_off",
+                              "free_delivery"
+                            ]
+                          },
+                          "title": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "amount": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "couponId",
+                          "type",
+                          "title",
+                          "amount"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "default": []
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "confirmed",
+                        "processing",
+                        "shipped",
+                        "delivered",
+                        "cancelled"
+                      ]
+                    },
+                    "paymentStatus": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "awaiting_payment",
+                        "paid",
+                        "expired",
+                        "failed",
+                        "refunded"
+                      ]
+                    },
+                    "paymentMethod": {
+                      "type": "string",
+                      "default": "qpay"
+                    },
+                    "paymentSession": {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "enum": [
+                            "qpay"
+                          ]
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "pending",
+                            "awaiting_payment",
+                            "paid",
+                            "expired",
+                            "failed",
+                            "refunded"
+                          ]
+                        },
+                        "invoiceId": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "qrText": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "qrImage": {
+                          "type": "string",
+                          "format": "uri",
+                          "nullable": true
+                        },
+                        "deepLinks": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "description": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "logo": {
+                                "type": "string",
+                                "format": "uri",
+                                "nullable": true
+                              },
+                              "link": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "link"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "default": []
+                        },
+                        "paidAmount": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "nullable": true
+                        },
+                        "expiresAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "status",
+                        "updatedAt"
+                      ],
+                      "additionalProperties": false,
+                      "nullable": true
+                    },
+                    "refundRequest": {
+                      "type": "object",
+                      "properties": {
+                        "orderId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "requestedBy": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "reason": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "notes": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "amount": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "nullable": true
+                        },
+                        "externalReference": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "requested",
+                            "confirmed"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "confirmedAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        }
+                      },
+                      "required": [
+                        "orderId",
+                        "requestedBy",
+                        "reason",
+                        "status",
+                        "createdAt"
+                      ],
+                      "additionalProperties": false,
+                      "nullable": true
+                    },
+                    "deliveryJob": {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "enum": [
+                            "boxfox"
+                          ]
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "pending",
+                            "queued",
+                            "sent",
+                            "delivered",
+                            "failed_retryable",
+                            "failed_terminal",
+                            "cancelled"
+                          ]
+                        },
+                        "externalId": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "attempts": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "default": 0
+                        },
+                        "lastError": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "nextRetryAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        },
+                        "handoff": {
+                          "type": "object",
+                          "properties": {
+                            "handoffCode": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "ready_for_handoff",
+                                "handed_to_boxfox",
+                                "in_transit",
+                                "delivered",
+                                "issue"
+                              ]
+                            },
+                            "packedBy": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "packedAt": {
+                              "type": "string",
+                              "format": "date-time",
+                              "nullable": true
+                            },
+                            "verifiedAt": {
+                              "type": "string",
+                              "format": "date-time",
+                              "nullable": true
+                            },
+                            "lineItems": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "lineCode": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "productId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "productName": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "size": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "quantity": {
+                                    "type": "integer",
+                                    "exclusiveMinimum": true,
+                                    "minimum": 0
+                                  }
+                                },
+                                "required": [
+                                  "lineCode",
+                                  "productId",
+                                  "productName",
+                                  "size",
+                                  "quantity"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "default": []
+                            },
+                            "updatedAt": {
+                              "type": "string",
+                              "format": "date-time"
+                            }
+                          },
+                          "required": [
+                            "handoffCode",
+                            "status",
+                            "updatedAt"
+                          ],
+                          "additionalProperties": false,
+                          "nullable": true
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "status",
+                        "updatedAt"
+                      ],
+                      "additionalProperties": false,
+                      "nullable": true
+                    },
+                    "customerArchivedAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true
+                    },
+                    "createdAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "userId",
+                    "phone",
+                    "items",
+                    "deliveryOption",
+                    "subtotal",
+                    "deliveryFee",
+                    "total",
+                    "status",
+                    "paymentStatus",
+                    "createdAt",
+                    "updatedAt"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/admin/orders/{orderId}/refund-request": {
       "post": {
         "tags": [
@@ -15270,7 +15837,8 @@
                   "amount": {
                     "type": "integer",
                     "minimum": 0,
-                    "nullable": true
+                    "nullable": true,
+                    "description": "For a new refund, supply a positive whole amount no greater than the order total. For a reference update, omit the amount or match the existing refund amount, which may exceed the order total."
                   },
                   "externalReference": {
                     "type": "string",

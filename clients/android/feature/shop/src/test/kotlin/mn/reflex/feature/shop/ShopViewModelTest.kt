@@ -19,6 +19,7 @@ import mn.reflex.core.domain.model.HomeSettings
 import mn.reflex.core.domain.model.Product
 import mn.reflex.core.domain.model.ProductSize
 import mn.reflex.core.domain.repository.FavoritesRepository
+import mn.reflex.core.domain.repository.ProductLoadState
 import mn.reflex.core.domain.repository.ProductRepository
 import mn.reflex.core.domain.repository.SearchRepository
 import org.junit.After
@@ -39,6 +40,63 @@ class ShopViewModelTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `failed product load with categories shows retry until refresh succeeds`() = runTest(dispatcher) {
+        val repository = FakeProductRepository(categories = listOf(Category(id = "tops", name = "Цамц")))
+        repository.productLoadState.value = ProductLoadState.FAILED
+        val viewModel = ShopViewModel(repository, FakeFavoritesRepository(), FakeSearchRepository(), FakeAnalyticsTracker())
+        val job = launch { viewModel.uiState.collect {} }
+        advanceUntilIdle()
+        assertEquals(false, viewModel.uiState.value.isLoading)
+        assertEquals(true, viewModel.uiState.value.loadFailed)
+        viewModel.retryCatalog()
+        advanceUntilIdle()
+        assertEquals(false, viewModel.uiState.value.loadFailed)
+        assertEquals(false, viewModel.uiState.value.isLoading)
+        job.cancel()
+    }
+
+    @Test
+    fun `curated items remain available during a catalog outage even when search filters them out`() = runTest(dispatcher) {
+        val repository = FakeProductRepository(homeCatalog = HomeCatalog(
+            saleProducts = listOf(product(id = "sale", salePrice = 5_000L)),
+            newArrivals = listOf(product(id = "new", isNewArrival = true))
+        ))
+        val viewModel = ShopViewModel(repository, FakeFavoritesRepository(), FakeSearchRepository(), FakeAnalyticsTracker())
+        val job = launch { viewModel.uiState.collect {} }
+        repository.productLoadState.value = ProductLoadState.LOADING
+        viewModel.selectCategory(Category.SALE_ID)
+        advanceUntilIdle()
+        assertEquals(false, viewModel.uiState.value.isLoading)
+        assertEquals("sale", viewModel.uiState.value.filteredProducts.single().id)
+
+        repository.productLoadState.value = ProductLoadState.FAILED
+        viewModel.selectCategory(Category.NEW_ARRIVALS_ID)
+        advanceUntilIdle()
+        assertEquals("new", viewModel.uiState.value.filteredProducts.single().id)
+        viewModel.setSearchQuery("no-match")
+        advanceUntilIdle()
+        assertEquals(emptyList<Product>(), viewModel.uiState.value.filteredProducts)
+        assertEquals(false, viewModel.uiState.value.loadFailed)
+        job.cancel()
+    }
+
+    @Test
+    fun `an expired cached sale leaves catalog retry available`() = runTest(dispatcher) {
+        val expired = product("sale", salePrice = 5_000L).copy(saleEndsAtMillis = 1L)
+        val repository = FakeProductRepository(homeCatalog = HomeCatalog(saleProducts = listOf(expired)))
+        repository.productLoadState.value = ProductLoadState.FAILED
+        val viewModel = ShopViewModel(repository, FakeFavoritesRepository(), FakeSearchRepository(), FakeAnalyticsTracker())
+        val job = launch { viewModel.uiState.collect {} }
+        viewModel.selectCategory(Category.SALE_ID)
+        advanceUntilIdle()
+        assertEquals(true, viewModel.uiState.value.loadFailed)
+        viewModel.retryCatalog()
+        advanceUntilIdle()
+        assertEquals(false, viewModel.uiState.value.loadFailed)
+        job.cancel()
     }
 
     @Test
@@ -358,6 +416,11 @@ private class FakeProductRepository(
     categories: List<Category> = emptyList(),
     homeCatalog: HomeCatalog? = null
 ) : ProductRepository {
+    override val productLoadState = MutableStateFlow(ProductLoadState.LOADED)
+    override suspend fun refreshShopCatalog(force: Boolean) {
+        if (force) productLoadState.value = ProductLoadState.LOADED
+    }
+
     private val productsFlow = MutableStateFlow(products)
     private val categoriesFlow = MutableStateFlow(categories)
     private val homeCatalogFlow = MutableStateFlow(homeCatalog)

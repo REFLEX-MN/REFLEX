@@ -24,11 +24,9 @@ struct QPayPaymentView: View {
     @State private var canRetry = false
     @State private var timeRemaining: TimeInterval = 0
     @State private var timerTask: Task<Void, Never>?
-    @State private var foregroundCheckTask: Task<Void, Never>?
     @State private var networkErrorCount = 0
     @State private var paymentSuccess = false
     @State private var retryOrderFinalization = false
-    @State private var retryCancellation = false
     @State private var isHandlingPaymentSuccess = false
     @State private var isFinalizingOrder = false
     @State private var hasCompletedPayment = false
@@ -126,7 +124,7 @@ struct QPayPaymentView: View {
                 timeRemaining = max(0, paymentDeadline.timeIntervalSinceNow)
                 // Reappearance resumes observation, never order finalization or cancellation.
                 guard !paymentSuccess, !isHandlingPaymentSuccess,
-                      !isCancellingPayment, !retryCancellation, !showError else { return }
+                      !isCancellingPayment, !showError else { return }
 
                 if !appeared {
                     AnalyticsService.trackScreen("QPay Payment")
@@ -136,9 +134,7 @@ struct QPayPaymentView: View {
                 }
 
                 if !NetworkMonitor.shared.isConnected {
-                    errorMessage = "Интернэт холболтгүй байна. Холболтоо шалгаад дахин оролдоно уу."
-                    canRetry = true
-                    showError = true
+                    showUnknownPayment()
                     return
                 }
 
@@ -149,29 +145,25 @@ struct QPayPaymentView: View {
                 isVisible = false
                 stopPolling()
                 stopTimer()
-                foregroundCheckTask?.cancel()
-                foregroundCheckTask = nil
             }
             .onChange(of: appState.currentUser?.id) { _, _ in
                 guard !isCurrentCustomer else { return }
                 stopPolling()
                 stopTimer()
-                foregroundCheckTask?.cancel()
-                foregroundCheckTask = nil
                 dismiss()
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active {
-                    triggerForegroundPaymentCheck()
+                if phase == .active && isPolling {
+                    // Check immediately on return from the bank without racing two observers.
+                    stopPolling()
+                    startPolling()
                 }
             }
             .alert("Төлбөр", isPresented: $showError) {
                 if canRetry {
-                    Button("Дахин оролдох") {
+                    Button("Дахин шалгах") {
                         showError = false
-                        if retryCancellation {
-                            cancelPayment()
-                        } else if retryOrderFinalization {
+                        if retryOrderFinalization {
                             retryOrderCreation()
                         } else {
                             networkErrorCount = 0
@@ -179,16 +171,7 @@ struct QPayPaymentView: View {
                             startTimer()
                         }
                     }
-                    Button("Болих", role: .cancel) {
-                        showError = false
-                        if retryCancellation {
-                            retryCancellation = false
-                            startPolling()
-                            startTimer()
-                        } else {
-                            dismiss()
-                        }
-                    }
+                    Button("Болих", role: .cancel) { dismiss() }
                 } else {
                     Button("OK") {
                         dismiss()
@@ -214,15 +197,8 @@ struct QPayPaymentView: View {
                 let remaining = max(0, paymentDeadline.timeIntervalSinceNow)
                 timeRemaining = remaining
 
-                if remaining <= 0 {
-                    showError = true
-                    errorMessage = "Төлбөрийн хугацаа дууссан. Дахин оролдоно уу."
-                    canRetry = false
-                    // Analytics: track payment timeout
-                    AnalyticsService.trackPaymentTimeout(orderId: invoice.invoiceId)
-                    stopPolling()
-                    break
-                }
+                // The timer is display-only. Polling verifies expiry with QPay.
+                if remaining <= 0 { break }
 
                 // Haptic feedback at low time
                 if timeRemaining == 30 {
@@ -265,43 +241,53 @@ struct QPayPaymentView: View {
                         return
                     }
                     networkErrorCount = 0
+                    if status.paymentStatus == PaymentStatus.expired.rawValue {
+                        AnalyticsService.trackPaymentTimeout(orderId: invoice.invoiceId)
+                        showTerminalStatus("Төлбөрийн хугацаа дууссан. Дахин захиалга үүсгэнэ үү.")
+                        return
+                    }
+                    if status.status == OrderStatus.cancelled.rawValue ||
+                        status.paymentStatus == PaymentStatus.failed.rawValue ||
+                        status.paymentStatus == PaymentStatus.refunded.rawValue {
+                        showTerminalStatus(status.status == OrderStatus.cancelled.rawValue
+                            ? OrderStatus.cancelled.notificationTitle
+                            : PaymentStatus(rawValue: status.paymentStatus)?.displayName ?? "")
+                        return
+                    }
 
                 case .failure(let error):
-                    if case .authenticationFailed = error {
-                        stopTimer()
-                        errorMessage = "QPay системтэй холбогдож чадсангүй. Дахин оролдоно уу."
-                        canRetry = true
-                        showError = true
+                    if case .refundPending = error {
+                        showTerminalStatus(error.localizedDescription)
                         return
                     }
-                    if case .paymentTimeout = error {
-                        stopTimer()
-                        showError = true
-                        errorMessage = "Төлбөрийн хугацаа дууссан. Дахин захиалга үүсгэнэ үү."
-                        canRetry = false
-                        isPolling = false
-                        return
-                    }
-
                     networkErrorCount += 1
-
-                    if networkErrorCount >= 5 {
-                        stopPolling()
-                        stopTimer()
-
-                        if case .networkError = error {
-                            errorMessage = "Интернэт холболт тасарсан байна. Холболтоо шалгаад дахин оролдоно уу."
-                        } else {
-                            errorMessage = "Төлбөр шалгахад алдаа гарлаа. Дахин оролдоно уу."
-                        }
-                        canRetry = true
-                        showError = true
-                        isPolling = false
+                    if case .authenticationFailed = error {
+                        showUnknownPayment()
+                        return
+                    }
+                    if networkErrorCount >= 5 || Date() >= paymentDeadline {
+                        showUnknownPayment()
                         return
                     }
                 }
             }
+            // A final check can end the stream even if the device clock changed.
+            if !Task.isCancelled, isVisible, isCurrentCustomer { showUnknownPayment() }
         }
+    }
+
+    private func showUnknownPayment() {
+        stopTimer()
+        errorMessage = "Төлбөрийн төлөв тодорхойгүй байна."
+        canRetry = true
+        showError = true
+    }
+
+    private func showTerminalStatus(_ message: String) {
+        stopTimer()
+        errorMessage = message
+        canRetry = false
+        showError = true
     }
 
     private func stopPolling() {
@@ -311,27 +297,14 @@ struct QPayPaymentView: View {
     }
 
     @MainActor
-    private func handlePaymentSuccess() async {
+    private func handlePaymentSuccess(order: Order? = nil) async {
         guard isCurrentCustomer, !isHandlingPaymentSuccess, !isCancellingPayment else { return }
         isHandlingPaymentSuccess = true
 
-        // Either observer may report payment. Let its order fetch finish
-        // through reappearance instead of cancelling it with the observers.
         pollingTask = nil
-        foregroundCheckTask = nil
         isPolling = false
         stopTimer()
-
-        // Show success animation
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-        withAnimation(.reflexSpring) {
-            paymentSuccess = true
-        }
-
-        // Wait for animation
-        try? await Task.sleep(nanoseconds: 350_000_000)
-
-        await finalizePaymentCompletion()
+        await finalizePaymentCompletion(recovered: order)
     }
 
     @MainActor
@@ -349,7 +322,7 @@ struct QPayPaymentView: View {
     }
 
     @MainActor
-    private func finalizePaymentCompletion() async {
+    private func finalizePaymentCompletion(recovered: Order? = nil) async {
         guard isCurrentCustomer, !isFinalizingOrder, !hasCompletedPayment else { return }
         isFinalizingOrder = true
         defer { isFinalizingOrder = false }
@@ -363,7 +336,12 @@ struct QPayPaymentView: View {
         )
 
         do {
-            let order = try await QPayService.shared.getCheckoutOrder(orderId: pendingOrderId)
+            let order: Order
+            if let recovered {
+                order = recovered
+            } else {
+                order = try await QPayService.shared.getCheckoutOrder(orderId: pendingOrderId)
+            }
             guard isCurrentCustomer else { return }
             guard order.paymentStatus == .paid else {
                 throw QPayError.paymentCheckFailed
@@ -376,16 +354,19 @@ struct QPayPaymentView: View {
                     orderId: pendingOrderId,
                     invoiceId: invoice.invoiceId
                 )
-                AnalyticsService.trackPurchase(
-                    orderId: pendingOrderId,
-                    total: amount,
-                    items: cartItems
-                )
+                AnalyticsService.trackPurchase(order: order)
 
                 retryOrderFinalization = false
-                onPaymentComplete(order)
             }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            withAnimation(.reflexSpring) { paymentSuccess = true }
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard isCurrentCustomer else { return }
+            onPaymentComplete(order)
             dismiss()
+        } catch QPayError.refundPending(let orderId) {
+            guard isCurrentCustomer else { return }
+            showTerminalStatus(QPayError.refundPending(orderId: orderId).localizedDescription)
         } catch {
             guard isCurrentCustomer else { return }
             retryOrderFinalization = true
@@ -396,61 +377,34 @@ struct QPayPaymentView: View {
         }
     }
 
-    private func triggerForegroundPaymentCheck() {
-        guard isVisible, isCurrentCustomer else { return }
-        guard scenePhase == .active else { return }
-        guard isPolling else { return }
-        guard !paymentSuccess else { return }
-        guard !isHandlingPaymentSuccess else { return }
-        guard !isCancellingPayment else { return }
-        guard foregroundCheckTask == nil else { return }
-
-        foregroundCheckTask = Task { @MainActor in
-            defer {
-                if !Task.isCancelled { foregroundCheckTask = nil }
-            }
-
-            guard !Task.isCancelled, isVisible, isCurrentCustomer else { return }
-            do {
-                let status = try await QPayService.shared.getCheckoutStatus(orderId: pendingOrderId)
-                guard !Task.isCancelled, isVisible, isCurrentCustomer else { return }
-                if status.isPaid {
-                    await handlePaymentSuccess()
-                }
-            } catch {
-                // Background polling already handles retries and timeout UX.
-            }
-        }
-    }
-
     private func cancelPayment() {
         guard isCurrentCustomer, !isHandlingPaymentSuccess, !isCancellingPayment else { return }
         isCancellingPayment = true
         stopPolling()
         stopTimer()
-        foregroundCheckTask?.cancel()
-        foregroundCheckTask = nil
         Task { @MainActor in
             defer { isCancellingPayment = false }
             guard isCurrentCustomer else { return }
             do {
-                try await QPayService.shared.cancelCheckout(orderId: pendingOrderId)
+                let paid = try await QPayService.shared.cancelCheckout(orderId: pendingOrderId)
                 guard isCurrentCustomer else { return }
+                if let paid {
+                    isCancellingPayment = false
+                    await handlePaymentSuccess(order: paid)
+                    return
+                }
                 AnalyticsService.trackCheckoutAbandoned(
                     step: "payment",
                     items: cartItems,
                     totalValue: amount
                 )
-                retryCancellation = false
-                stopPolling()
-                stopTimer()
                 dismiss()
+            } catch QPayError.refundPending(let orderId) {
+                guard isCurrentCustomer else { return }
+                showTerminalStatus(QPayError.refundPending(orderId: orderId).localizedDescription)
             } catch {
                 guard isCurrentCustomer else { return }
-                retryCancellation = true
-                canRetry = true
-                errorMessage = "Төлбөрийн нэхэмжлэл цуцлагдсангүй. Интернэтээ шалгаад дахин оролдоно уу."
-                showError = true
+                showUnknownPayment()
             }
         }
     }

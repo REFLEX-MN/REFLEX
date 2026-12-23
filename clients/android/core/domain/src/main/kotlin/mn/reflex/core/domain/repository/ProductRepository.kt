@@ -1,13 +1,17 @@
 package mn.reflex.core.domain.repository
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import mn.reflex.core.domain.model.Campaign
 import mn.reflex.core.domain.model.Category
 import mn.reflex.core.domain.model.HomeCatalog
 import mn.reflex.core.domain.model.HomeSettings
 import mn.reflex.core.domain.model.Product
 
+enum class ProductLoadState { LOADING, LOADED, FAILED }
+
 interface ProductRepository {
+    val productLoadState: Flow<ProductLoadState> get() = flowOf(ProductLoadState.LOADED)
     fun getHomeCatalog(): Flow<HomeCatalog?>
     fun getProducts(): Flow<List<Product>>
     fun getCategories(): Flow<List<Category>>

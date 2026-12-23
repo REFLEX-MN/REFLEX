@@ -32,6 +32,12 @@ enum OrderListFilter: String, CaseIterable, Identifiable {
 final class OrderListStore {
     private let orderService: AdminOrderServicing
     private var hasLoaded = false
+    private var refreshTokens: [String: UUID] = [:]
+    // A list request can return an older snapshot after a row change.
+    // Record changes while it runs, including nil for deleted orders.
+    private var changesDuringReload: [String: AdminOrder?]?
+    private var reloadSequence = 0
+    private var appliedReload = 0
 
     var state: LoadState<[AdminOrder]> = .idle
     var reloadErrorMessage: String?
@@ -83,7 +89,7 @@ final class OrderListStore {
     }
 
     /// Inline row action: moves an order to its next status with the same
-    /// backend call as the detail screen, then refreshes the list. Returns
+    /// backend call as the detail screen, then refreshes that row. Returns
     /// false (with `actionErrorMessage` set) on failure or re-entry.
     @discardableResult
     func advance(order: AdminOrder, to newStatus: OrderStatus) async -> Bool {
@@ -94,32 +100,72 @@ final class OrderListStore {
         actionErrorMessage = nil
         do {
             try await orderService.updateOrderStatus(orderId: order.id, status: newStatus)
-            await reload()
-            if let message = reloadErrorMessage ?? state.errorMessage {
-                state = .failed(message)
-                reloadErrorMessage = nil
-                actionErrorMessage = message
-                return false
-            }
-            return true
+            return await refreshOrder(id: order.id)
         } catch {
             actionErrorMessage = error.localizedDescription
             return false
         }
     }
 
+    @discardableResult
+    func refreshOrder(id: String) async -> Bool {
+        let token = UUID()
+        var listVersion = reloadSequence
+        refreshTokens[id] = token
+        defer {
+            if refreshTokens[id] == token { refreshTokens[id] = nil }
+        }
+        reloadErrorMessage = nil
+        do {
+            var updated = try await orderService.fetchOrder(id: id)
+            // Authentication can delay the row read until after a newer list snapshot.
+            // Recheck that row once instead of guessing which response is fresher.
+            if refreshTokens[id] == token, listVersion < appliedReload {
+                listVersion = reloadSequence
+                updated = try await orderService.fetchOrder(id: id)
+            }
+            guard refreshTokens[id] == token, listVersion >= appliedReload else { return false }
+            // Only overlay a row read started after the list request.
+            if listVersion == reloadSequence { changesDuringReload?.updateValue(updated, forKey: id) }
+            guard var rows = state.value else { return state.isLoading }
+            rows.removeAll { $0.id == id }
+            if let updated { rows.append(updated) }
+            state = .loaded(rows)
+            return true
+        } catch {
+            guard refreshTokens[id] == token, listVersion >= appliedReload else { return false }
+            if updatingOrderIds.contains(id) {
+                // The inline action committed. Block another advance from a stale row.
+                state = .failed(error.localizedDescription)
+                actionErrorMessage = error.localizedDescription
+            } else {
+                reloadErrorMessage = error.localizedDescription
+            }
+            return false
+        }
+    }
+
     func reload() async {
-        let previousOrders = orders
+        guard changesDuringReload == nil else { return }
+        reloadSequence += 1
+        changesDuringReload = [:]
+        defer { changesDuringReload = nil }
         let hadLoadedContent = state.hasValue
         reloadErrorMessage = nil
         if !hadLoadedContent {
             state = .loading
         }
         do {
-            state = .loaded(try await orderService.fetchAllOrders())
+            var rows = try await orderService.fetchAllOrders()
+            guard state.errorMessage == nil else { return }
+            appliedReload = reloadSequence
+            if let changes = changesDuringReload, !changes.isEmpty {
+                rows.removeAll { changes.keys.contains($0.id) }
+                rows.append(contentsOf: changes.values.compactMap { $0 })
+            }
+            state = .loaded(rows)
         } catch {
             if hadLoadedContent {
-                state = .loaded(previousOrders)
                 reloadErrorMessage = error.localizedDescription
             } else {
                 state = .failed(error.localizedDescription)

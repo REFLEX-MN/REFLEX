@@ -87,6 +87,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import mn.reflex.core.common.Constants
 import mn.reflex.core.common.StorefrontInfo
 import mn.reflex.core.designsystem.component.CachedImage
+import mn.reflex.core.designsystem.component.ReflexAlertDialog
 import mn.reflex.core.designsystem.component.ReflexBottomSheet
 import mn.reflex.core.designsystem.component.ReflexIconAction
 import mn.reflex.core.designsystem.component.ReflexLoadingSpinner
@@ -150,13 +151,25 @@ fun CheckoutScreen(
     val addressMissing = uiState.deliveryOption == DeliveryOption.DELIVERY &&
         (uiState.districtId == null || uiState.horooId == null || uiState.building.isBlank() ||
             apartmentParts.entrance.isBlank() || apartmentParts.floor.isBlank() || apartmentParts.unit.isBlank())
+    val leaveCheckout = {
+        focus.clearFocus()
+        viewModel.trackCheckoutAbandoned()
+        onBack()
+    }
+    if (uiState.quoteState.failed && !uiState.isLoading) {
+        ReflexAlertDialog(
+            title = "Купон",
+            message = "Купон шалгаж чадсангүй.",
+            confirmText = "Дахин шалгах",
+            onConfirm = viewModel::retryQuote,
+            dismissText = "Буцах",
+            onDismissAction = leaveCheckout,
+            onDismissRequest = leaveCheckout
+        )
+    }
     ReflexScreenScaffold(
         modifier = Modifier.imePadding(),
-        topBar = { ReflexScreenTopBar(title = "", onBack = {
-            focus.clearFocus()
-            viewModel.trackCheckoutAbandoned()
-            onBack()
-        }) }
+        topBar = { ReflexScreenTopBar(title = "", onBack = leaveCheckout) }
     ) { padding ->
         Column(Modifier.testTag("checkout-delivery-${uiState.deliveryOption.name.lowercase()}")
             .fillMaxSize().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 640.dp)
@@ -554,7 +567,7 @@ fun CheckoutScreen(
                     scope.launch { scroll.animateScrollTo(0) }
                 }
                 viewModel.proceedToPayment()
-            }, enabled = !uiState.isLoading && !uiState.quoteState.isPending, isLoading = uiState.isLoading,
+            }, enabled = !uiState.isLoading && uiState.quoteState.couponIds != null, isLoading = uiState.isLoading,
                 modifier = Modifier.padding(top = 23.dp).fillMaxWidth().height(58.dp))
         }
     }

@@ -272,19 +272,27 @@ final class MockOrderService: AdminOrderServicing, @unchecked Sendable {
     private(set) var updatedPaymentOrderId: String?
     private(set) var updatedPaymentStatus: PaymentStatus?
     private(set) var createdRefundRequest: AdminRefundRequestInput?
+    private(set) var orderListFetchCount = 0
+    var beforeReturningOrders: (() async -> Void)?
+    var beforeReturningOrder: (() async -> Void)?
 
     init(orders: [AdminOrder] = []) {
         self.orders = orders
     }
 
     func fetchAllOrders() async throws -> [AdminOrder] {
+        orderListFetchCount += 1
         if let fetchError { throw fetchError }
-        return orders
+        let snapshot = orders
+        await beforeReturningOrders?()
+        return snapshot
     }
 
     func fetchOrder(id: String) async throws -> AdminOrder? {
         if let fetchError { throw fetchError }
-        return orders.first(where: { $0.id == id })
+        let snapshot = orders.first(where: { $0.id == id })
+        await beforeReturningOrder?()
+        return snapshot
     }
 
     func updateOrderStatus(orderId: String, status: OrderStatus) async throws {
@@ -316,7 +324,7 @@ final class MockOrderService: AdminOrderServicing, @unchecked Sendable {
             requestedBy: "admin-1",
             reason: input.reason,
             notes: input.notes,
-            amount: input.amount,
+            amount: Double(input.amount),
             externalReference: input.externalReference,
             status: "requested",
             createdAt: Date(timeIntervalSince1970: 100),

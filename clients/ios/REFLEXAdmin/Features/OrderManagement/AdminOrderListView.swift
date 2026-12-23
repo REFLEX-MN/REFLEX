@@ -51,8 +51,9 @@ struct AdminOrderListView: View {
         .refreshable {
             await store.reload()
         }
-        .onChange(of: appState.ordersRevision) {
-            Task { await store.reload() }
+        .onChange(of: appState.orderChange) { _, change in
+            guard let change else { return }
+            Task { await store.refreshOrder(id: change.orderId) }
         }
         .onChange(of: store.state.errorMessage) { _, message in
             guard let message else { return }
@@ -134,7 +135,7 @@ struct AdminOrderListView: View {
                     // trailing chevron; the inline button handles its own taps.
                     .background(
                         NavigationLink(destination: AdminOrderDetailView(order: order) {
-                            Task { await store.reload() }
+                            Task { await store.refreshOrder(id: order.id) }
                         }) {
                             EmptyView()
                         }
