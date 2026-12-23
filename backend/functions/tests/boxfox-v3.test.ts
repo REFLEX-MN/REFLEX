@@ -36,6 +36,12 @@ function login(storeId = "store-a", token = "test-token") {
         .mockResolvedValueOnce(Response.json({ role: "STORE", storeId }));
 }
 
+function listForCancellation() {
+    fetchMock.mockResolvedValueOnce(Response.json([
+        { id: "abc", storeId: "store-a", comment: "[REFLEX_ORDER_ID:ref-1]", status: "CREATED" },
+    ])).mockResolvedValueOnce(Response.json([]));
+}
+
 describe("Boxfox 3.0", () => {
     it("shares a verified login and preserves the existing address IDs regardless of provider sort order", async () => {
         login();
@@ -71,13 +77,32 @@ describe("Boxfox 3.0", () => {
     it("keeps accepted orders out of the dispatch queue", () => {
         expect(shouldQueueBoxfoxDeliveryJob({ status: "pending", externalId: "v3:abc" })).toBe(false);
         expect(normalizeBoxfoxDeliveryStatus("Delivered successfully")).toBe("delivered");
+        expect(normalizeBoxfoxDeliveryStatus("Delivered to customer")).toBe("delivered");
         expect(normalizeBoxfoxDeliveryStatus("not delivered")).not.toBe("delivered");
     });
 
     it.each([false, null, {}, { deleted: 0, success: true }])("requires positive cancellation evidence for %j", async result => {
         login();
+        listForCancellation();
         fetchMock.mockResolvedValueOnce(Response.json(result));
-        await expect(provider.deleteBoxfoxOrder("v3:abc")).rejects.toMatchObject({ code: "boxfox_delete_failed" });
+        await expect(provider.deleteBoxfoxOrder("v3:abc", input.remoteId)).rejects.toMatchObject({ code: "boxfox_delete_failed" });
+    });
+
+    it("never records a submission when the store ID is missing", async () => {
+        vi.stubEnv("BOXFOX_STORE_ID", "");
+        login();
+        fetchMock.mockResolvedValueOnce(Response.json(addresses));
+        const beforeSubmit = vi.fn();
+        await expect(provider.createBoxfoxOrder(input, beforeSubmit)).rejects.toMatchObject({ code: "boxfox_store_required" });
+        expect(beforeSubmit).not.toHaveBeenCalled();
+        expect(fetchMock.mock.calls.some(([url, init]) => url === base + "/orders" && init?.method === "POST")).toBe(false);
+    });
+
+    it("refuses to delete another order in the same store", async () => {
+        login();
+        listForCancellation();
+        await expect(provider.deleteBoxfoxOrder("v3:abc", "other")).rejects.toMatchObject({ code: "boxfox_order_mismatch" });
+        expect(fetchMock.mock.calls.some(([url]) => url === base + "/orders/delete")).toBe(false);
     });
 
     it("rejects a different store before sending any address or order", async () => {
@@ -91,7 +116,7 @@ describe("Boxfox 3.0", () => {
         fetchMock.mockResolvedValueOnce(Response.json(addresses));
         await expect(provider.createBoxfoxOrder({ ...input, horooId: 1 })).rejects.toMatchObject({ code: "boxfox_area_missing" });
         vi.stubEnv("BOXFOX_STORE_ID", "");
-        await expect(provider.deleteBoxfoxOrder("v3:abc")).rejects.toMatchObject({ code: "boxfox_store_required" });
+        await expect(provider.deleteBoxfoxOrder("v3:abc", input.remoteId)).rejects.toMatchObject({ code: "boxfox_store_required" });
         expect(fetchMock).toHaveBeenCalledTimes(3);
     });
 
@@ -142,7 +167,7 @@ describe("Boxfox 3.0", () => {
 
     it("blocks 3.0 cancellation and regional IDs on legacy rollback", async () => {
         vi.stubEnv("BOXFOX_API_VERSION", "1");
-        await expect(provider.deleteBoxfoxOrder("v3:abc")).rejects.toMatchObject({ code: "boxfox_order_invalid" });
+        await expect(provider.deleteBoxfoxOrder("v3:abc", input.remoteId)).rejects.toMatchObject({ code: "boxfox_order_invalid" });
         await expect(provider.createBoxfoxOrder({ ...input, horooId: 10001 })).rejects.toMatchObject({ code: "boxfox_area_invalid" });
         expect(fetchMock).not.toHaveBeenCalled();
     });
@@ -171,8 +196,9 @@ describe("Boxfox 3.0", () => {
     it("never deletes a legacy ID on the new service", async () => {
         await expect(provider.deleteBoxfoxOrder("old")).rejects.toMatchObject({ code: "boxfox_order_invalid" });
         login();
+        listForCancellation();
         fetchMock.mockResolvedValueOnce(Response.json({ deleted: 1 }));
-        await provider.deleteBoxfoxOrder("v3:abc");
+        await provider.deleteBoxfoxOrder("v3:abc", input.remoteId);
         expect(fetchMock).toHaveBeenLastCalledWith(base + "/orders/delete", expect.objectContaining({
             method: "POST", body: JSON.stringify({ ids: ["abc"] }),
         }));

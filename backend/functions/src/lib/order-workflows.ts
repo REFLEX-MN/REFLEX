@@ -167,7 +167,7 @@ export function normalizeBoxfoxDeliveryStatus(value: unknown): DeliveryStatus {
     if (status === "created") return "pending";
     if (status === "out_for_delivery" || status === "postponed") return "sent";
     if (status === "returned" || status === "pickup_return") return "failed_terminal";
-    if (status === "delivered" || status === "delivered successfully") return "delivered";
+    if (["delivered", "delivered successfully", "delivered to customer"].includes(status)) return "delivered";
     if (status.includes("cancel")) return "cancelled";
     if (status.includes("queue") || status.includes("pending")) return "queued";
     if (status.includes("error") || status.includes("fail")) return "failed_retryable";

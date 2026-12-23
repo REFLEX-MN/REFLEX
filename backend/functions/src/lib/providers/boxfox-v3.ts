@@ -64,11 +64,12 @@ async function session(config: Config): Promise<Session> {
     }
 }
 
-async function api(config: Config, path: string, data?: unknown): Promise<unknown> {
+async function api(config: Config, path: string, data?: unknown, beforeSubmit?: () => Promise<void>): Promise<unknown> {
     if (data !== undefined && !config.storeId) {
         badRequest("boxfox_store_required", "Confirm the Boxfox store ID before sending orders");
     }
     const current = await session(config);
+    await beforeSubmit?.();
     let response = await request(config, path, current.token, data);
     if (response.status === 401) {
         current.expires = 0;
@@ -173,7 +174,6 @@ export async function createOrder(config: Config, input: BoxfoxOrderInput, befor
     const area = (await areas(config)).get(input.horooId);
     if (!area) badRequest("boxfox_area_missing", "Address is outside the mapped Boxfox areas");
     const marker = `[REFLEX_ORDER_ID:${input.remoteId}]`;
-    await beforeSubmit?.();
     const result = await api(config, "/orders", {
         phone: input.phone,
         areaId: area.areaId,
@@ -182,15 +182,20 @@ export async function createOrder(config: Config, input: BoxfoxOrderInput, befor
         isReturn: false,
         // REFLEX only forwards paid orders. Never collect a second payment at delivery.
         items: input.products.map(item => ({ name: item.code, qty: item.qty, price: 0, give: false })),
-    });
+    }, beforeSubmit);
     const created = z.object({ id }).safeParse(result);
     if (!created.success) conflict("boxfox_order_invalid", "Missing Boxfox order ID");
     return { sid: orderRef + created.data.id };
 }
 
-export async function deleteOrder(config: Config, sid: string) {
+export async function deleteOrder(config: Config, sid: string, remoteId?: string) {
     if (!sid.startsWith(orderRef) || sid.length === orderRef.length) {
         badRequest("boxfox_order_invalid", "Cannot cancel a legacy order through Boxfox 3.0");
+    }
+    // A signed status callback can carry an ID, but only the store listing binds it to this order.
+    const match = (await listOrders(config)).list.find(row => row.remoteId === remoteId);
+    if (!match || match.ambiguous || match.sid !== sid) {
+        conflict("boxfox_order_mismatch", "Cannot verify Boxfox cancellation target");
     }
     const result = await api(config, "/orders/delete", { ids: [sid.slice(orderRef.length)] });
     const confirmation = z.object({

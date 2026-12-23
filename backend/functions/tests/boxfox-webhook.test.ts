@@ -246,9 +246,14 @@ describe("Boxfox webhook", () => {
         expect(docs.get("deliveryJobs/order_1")).toMatchObject({ status: "sent", externalId: "legacy-123" });
     });
 
-    it.each([undefined, "abc"])("preserves a verified 3.0 handle when the callback sends %s", async sid => {
+    it.each([
+        [{ externalId: "v3:abc" }, undefined],
+        [{ externalId: "v3:abc" }, "other"],
+        [{ boxfoxVersion: 3 }, "abc"],
+        [{ v3Submitted: true }, "v3:abc"],
+    ] as const)("keeps the 3.0 handle for %j when the callback sends %s", async (job, sid) => {
         seedShippedOrder();
-        docs.set("deliveryJobs/order_1", { externalId: "v3:abc" });
+        docs.set("deliveryJobs/order_1", job);
         const response = await app.inject({
             method: "POST", url: "/v1/webhooks/boxfox",
             headers: { "x-webhook-secret": "boxfox-test-secret" },

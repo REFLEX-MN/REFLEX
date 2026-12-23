@@ -3822,6 +3822,14 @@ function canApplyBoxfoxWebhookToOrder(order: Order) {
 
 const BOXFOX_CANCELLATION_UNCONFIRMED = "Boxfox cancellation unconfirmed. Check the delivery with the courier.";
 
+function wouldRegressBoxfoxProgress(current: unknown, next: unknown) {
+    if (current === next) return false;
+    if (current === "delivered" || current === "cancelled") return true;
+    if (current === "failed_terminal") return next !== "delivered" && next !== "sent";
+    if (current === "sent" && (next === "pending" || next === "queued" || next === "failed_retryable")) return true;
+    return current === "pending" && (next === "queued" || next === "failed_retryable");
+}
+
 // A worker can finish a provider request after an admin cancels the order.
 // Preserve the cancellation outcome and surface any late, still-active handle.
 async function commitBoxfoxWorkerResult(orderId: string, result: Record<string, unknown>) {
@@ -3831,6 +3839,15 @@ async function commitBoxfoxWorkerResult(orderId: string, result: Record<string, 
         const [order, job] = await Promise.all([transaction.get(orderRef), transaction.get(jobRef)]);
         if (!order.exists || !job.exists) return false;
         const cancelled = order.get("status") === "cancelled";
+        if (!cancelled && wouldRegressBoxfoxProgress(job.get("status"), result.status)) {
+            // A callback can beat the create response. Fill a missing handle without reverting its handoff.
+            if (!job.get("externalId") && result.externalId) {
+                transaction.set(jobRef, { externalId: result.externalId }, { merge: true });
+                const deliveryJob = { ...order.get("deliveryJob"), externalId: result.externalId };
+                transaction.set(orderRef, { deliveryJob }, { merge: true });
+            }
+            return false;
+        }
         let deliveryJob = result;
         if (cancelled) {
             const stored = asString(job.get("externalId")) || asString(order.get("deliveryJob")?.externalId);
@@ -4038,6 +4055,28 @@ async function queueBoxfoxOrderSync(orderId: string) {
     }
 }
 
+function boxfoxJobVersion(job: Record<string, unknown>, active: number) {
+    // Attempts predating version tracking were sent through the legacy endpoint.
+    return job.boxfoxVersion ?? (job.v3Submitted ? 3 : asNumber(job.attempts) > 0 ? 1 : active);
+}
+
+async function eligibleBoxfoxJobs(query: FirebaseFirestore.Query, version: number) {
+    const jobs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
+    const limit = 25;
+    let page = query.limit(limit);
+    while (jobs.length < limit) {
+        const snapshot = await page.get();
+        for (const doc of snapshot.docs) {
+            const job = doc.data();
+            if (boxfoxJobVersion(job, version) === version && canProcessBoxfoxDeliveryJob(job)) jobs.push(doc);
+            if (jobs.length === limit) break;
+        }
+        if (snapshot.size < limit) break;
+        page = query.startAfter(snapshot.docs[snapshot.size - 1]).limit(limit);
+    }
+    return jobs;
+}
+
 async function claimBoxfoxDeliveryJob(orderId: string, leaseMs: number) {
     const jobRef = db.collection(COLLECTIONS.deliveryJobs).doc(orderId);
     const now = Date.now();
@@ -4052,9 +4091,7 @@ async function claimBoxfoxDeliveryJob(orderId: string, leaseMs: number) {
 
         const version = currentBoxfoxConfig().useV3 ? 3 : 1;
         const attempts = asNumber(existing.attempts);
-        // Attempts predating version tracking were sent through the legacy endpoint.
-        const pinned = existing.boxfoxVersion ?? (attempts > 0 ? 1 : version);
-        if (pinned !== version) return false;
+        if (boxfoxJobVersion(existing, version) !== version) return false;
         if (version === 1 && !existing.boxfoxVersion) {
             // A paid 3.0-only address must wait for the 3.0 worker, even before its first claim.
             const order = await transaction.get(db.collection(COLLECTIONS.orders).doc(orderId));
@@ -4784,7 +4821,7 @@ async function cancelOrderDelivery(orderId: string, deliveryJob: Record<string, 
     let pending = deliveryJob.status === "sent" && !externalId;
     if (externalId && deliveryJob.status !== "cancelled") {
         try {
-            pending = !currentBoxfoxConfig().enabled || !(await deleteBoxfoxOrder(externalId)).deleted;
+            pending = !currentBoxfoxConfig().enabled || !(await deleteBoxfoxOrder(externalId, orderId)).deleted;
         } catch {
             pending = true;
         }
@@ -8668,8 +8705,12 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                     // A status callback cannot replace a verified cancellation handle.
                     const stored = [existingJob.get("externalId"), current.get("deliveryJob")?.externalId]
                         .map(value => asString(value)).filter(Boolean);
+                    if (wouldRegressBoxfoxProgress(existingJob.get("status"), deliveryStatus)) return false;
+                    const pinnedV3 = existingJob.get("boxfoxVersion") === 3 || existingJob.get("v3Submitted") === true;
+                    const callbackId = asString(body.sid || body.externalId);
                     const legacySid = /^\d+$/.test(stored[0]) ? asString(body.sid) : "";
-                    const externalId = stored.find(id => id.startsWith("v3:")) || legacySid || stored[0] || asString(body.sid || body.externalId);
+                    const handle = stored.find(id => id.startsWith("v3:")) || (pinnedV3 ? "" : legacySid) || stored[0] || callbackId;
+                    const externalId = pinnedV3 && handle && !handle.startsWith("v3:") ? "v3:" + handle : handle;
                     transaction.set(ref, {
                         deliveryJob: { provider: "boxfox", ...jobPatch, externalId, updatedAt: serverTimestamp() },
                         updatedAt: serverTimestamp(),
@@ -8977,22 +9018,15 @@ export async function retryFailedBoxfoxDeliveries() {
     }
 
     const now = new Date().toISOString();
-    const [queuedSnapshot, retrySnapshot] = await Promise.all([
-        db.collection(COLLECTIONS.deliveryJobs)
-            .where("provider", "==", "boxfox")
-            .where("status", "==", "queued")
-            .limit(25)
-            .get(),
-        db.collection(COLLECTIONS.deliveryJobs)
-            .where("provider", "==", "boxfox")
-            .where("status", "==", "failed_retryable")
-            .where("nextRetryAt", "<=", now)
-            .limit(25)
-            .get(),
+    const version = currentBoxfoxConfig().useV3 ? 3 : 1;
+    const queue = db.collection(COLLECTIONS.deliveryJobs).where("provider", "==", "boxfox");
+    const [queued, retries] = await Promise.all([
+        eligibleBoxfoxJobs(queue.where("status", "==", "queued"), version),
+        eligibleBoxfoxJobs(queue.where("status", "==", "failed_retryable").where("nextRetryAt", "<=", now), version),
     ]);
 
     const seen = new Set<string>();
-    const jobs = [...queuedSnapshot.docs, ...retrySnapshot.docs].filter((doc) => {
+    const jobs = [...queued, ...retries].filter((doc) => {
         if (seen.has(doc.id)) {
             return false;
         }

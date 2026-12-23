@@ -128,9 +128,9 @@ export async function createBoxfoxOrder(input: BoxfoxOrderInput, beforeV3Submit?
     });
 }
 
-export async function deleteBoxfoxOrder(sid: string) {
+export async function deleteBoxfoxOrder(sid: string, remoteId?: string) {
     const config = getBoxfoxConfig();
-    if (config.useV3) return v3.deleteOrder(config, sid);
+    if (config.useV3) return v3.deleteOrder(config, sid, remoteId);
     if (sid.startsWith("v3:")) badRequest("boxfox_order_invalid", "Cancellation requires Boxfox 3.0");
     return authedBoxfoxRequest<{ deleted?: boolean }>("/order_delete", {
         method: "POST",
