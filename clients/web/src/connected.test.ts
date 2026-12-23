@@ -1,22 +1,68 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connected } from "./connected";
 
+const {hosts, send} = vi.hoisted(() => ({hosts:new Set<HTMLElement>(), send:vi.fn()}));
 vi.mock("firebase/app", () => ({initializeApp: () => ({})}));
 vi.mock("firebase/auth", () => ({
+  RecaptchaVerifier: class {
+    constructor(_auth:unknown, element:HTMLElement) {
+      if (hosts.has(element)) throw Error("widget already rendered");
+      hosts.add(element);
+    }
+    clear() {}
+  },
+  signInWithPhoneNumber: send,
   getAuth: () => ({currentUser:{getIdToken: async () => "test-token"}}),
 }));
-vi.mock("firebase/app-check", () => ({}));
+vi.mock("firebase/app-check", () => ({
+  initializeAppCheck: () => ({}), ReCaptchaV3Provider: class {},
+  getToken: async () => { throw Error("unavailable"); },
+}));
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
-test("connected checkout sends the same retry key and preserves a previously paid order", async () => {
+beforeEach(() => {
   for (const key of ["API_BASE","FIREBASE_API_KEY","FIREBASE_AUTH_DOMAIN","FIREBASE_PROJECT_ID","FIREBASE_APP_ID"]) {
     vi.stubEnv("VITE_"+key, "https://example.invalid");
   }
   vi.stubEnv("VITE_APP_CHECK_SITE_KEY", "");
+});
+
+test("SMS retries and resends use new reCAPTCHA hosts even after a failed send", async () => {
+  const children = new Set<object>();
+  vi.stubGlobal("document", {createElement:() => ({
+    appendChild(child:HTMLElement) { children.add(child); },
+    remove() { children.delete(this); },
+  })});
+  const element = document.createElement("div");
+  const api = connected();
+  const confirm = vi.fn();
+  send.mockRejectedValueOnce(Error("offline")).mockResolvedValue({confirm});
+  await expect(api.sendCode("99112233",element)).rejects.toThrow("offline");
+  await api.sendCode("99112233",element);
+  const verify = await api.sendCode("99112233",element);
+  await verify("123456");
+  expect(confirm).toHaveBeenCalledWith("123456");
+  expect(hosts.size).toBe(3);
+  expect(children.size).toBe(0);
+});
+
+test("a failed App Check token leaves public browsing available and blocks protected requests", async () => {
+  vi.stubEnv("VITE_APP_CHECK_SITE_KEY","site");
+  const fetch = vi.fn(async (url:string) => Response.json(url.endsWith("/home") ? {
+    campaigns:[],featuredProducts:[],newArrivals:[],saleProducts:[],categories:[],homeSettings:{},
+  } : []));
+  vi.stubGlobal("fetch",fetch);
+  const api = connected();
+  expect((await api.catalog()).products).toEqual([]);
+  await expect(api.orders(false)).rejects.toThrow("unavailable");
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+test("connected checkout sends the same retry key and preserves a previously paid order", async () => {
   const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
     Response.json({code:"earlier_order_paid",details:{orderId:"earlier"}},{status:409}));
   vi.stubGlobal("fetch", fetch);

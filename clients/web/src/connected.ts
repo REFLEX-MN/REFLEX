@@ -46,7 +46,9 @@ export function connected(): StoreApi {
     if (key) headers.set("Idempotency-Key", key);
     const viewer = auth.currentUser;
     if (viewer) headers.set("Authorization", "Bearer " + await viewer.getIdToken());
-    if (check) headers.set("X-Firebase-AppCheck", (await getToken(check)).token);
+    // The backend exempts public catalog and delivery metadata reads from App Check.
+    const publicRead = method === "GET" && (path.startsWith("catalog/") || path.startsWith("delivery/metadata/"));
+    if (check && !publicRead) headers.set("X-Firebase-AppCheck", (await getToken(check)).token);
     if (auth.currentUser !== viewer) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
     const res = await fetch(base + "/v1/" + path, {method, headers, body: JSON.stringify(data)});
     if (!res.ok) {
@@ -60,12 +62,17 @@ export function connected(): StoreApi {
     demo: false,
     watchUser: fn => onAuthStateChanged(auth, user => fn(user?.uid ?? null)),
     async sendCode(phone, element) {
-      const verifier = new RecaptchaVerifier(auth, element, { size: "invisible" });
+      // Invisible reCAPTCHA keeps its host marked as rendered even after clear().
+      const host = document.createElement("div");
+      element.appendChild(host);
+      let verifier: RecaptchaVerifier | undefined;
       try {
+        verifier = new RecaptchaVerifier(auth, host, { size: "invisible" });
         const otp = await signInWithPhoneNumber(auth, "+976" + phone, verifier);
         return async code => { await otp.confirm(code); };
       } finally {
-        verifier.clear();
+        host.remove();
+        verifier?.clear();
       }
     },
     signOut: () => signOut(auth),

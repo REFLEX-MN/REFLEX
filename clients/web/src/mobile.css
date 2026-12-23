@@ -5,6 +5,7 @@
     --bar:calc(45px + env(safe-area-inset-bottom));
     scroll-padding-block:96px var(--bar);
   }
+  input:not([type=checkbox],[type=radio],[type=range]),textarea,select { font-size:16px }
   body { padding:env(safe-area-inset-top) 0 var(--bar) }
   main.container { width:calc(100% - 2 * var(--edge)) }
   .toast { bottom:calc(var(--bar) + 12px); z-index:6 }
@@ -82,7 +83,8 @@
   .phone-history button { padding:10px 14px; min-height:42px; border:1px solid #333; color:#ccc; overflow-wrap:anywhere; max-width:100% }
   .phone-results .catalog-title h1 { width:auto; font-size:15px; letter-spacing:0 }
   .catalog-title { padding:12px 6px; gap:6px }
-  .catalog-title .filter-open,.catalog-title select { min-height:44px; font-size:13px }
+  .catalog-title .filter-open,.catalog-title select { min-height:44px }
+  .catalog-title select,.phone-cart .purchase-totals select { font-size:16px }
   .pd-view .pd-gallery { margin-inline:calc(-1 * var(--edge)) }
   .pd-info { padding-inline:6px }
   .pd-choices button { min-height:44px }

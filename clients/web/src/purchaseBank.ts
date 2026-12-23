@@ -14,5 +14,11 @@ const banks = new Map([
 
 export function bankName(link: string) {
   const scheme = /^([a-z]+):\/\/\S+$/i.exec(link)?.[1];
-  return scheme && URL.canParse(link) ? banks.get(scheme.toLowerCase()) : undefined;
+  if (!scheme) return undefined;
+  try {
+    const url = new URL(link);
+    return banks.get(url.protocol.slice(0,-1));
+  } catch {
+    return undefined;
+  }
 }

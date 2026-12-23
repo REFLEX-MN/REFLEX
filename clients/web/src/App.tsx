@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Heart, Search, ShoppingBag, UserRound } from "lucide-react";
@@ -8,8 +8,7 @@ import { Account, LoginForm } from "./Account";
 import { Cart, CheckoutPage, Orders, OrderDetail } from "./Purchase";
 import { Coupons, Favorites, Home, Shop } from "./Catalog";
 import { ProductDetail } from "./ProductDetail";
-import { Modal } from "./Modal";
-import { importGuest, mergeLines, readBasket } from "./basket";
+import { changeCart, importGuest, mergeLines, readBasket, settleBasket } from "./basket";
 import { MobileHome, MobileShop, MobileSearch, MobileTabs, MobileHeader, usePhone } from "./Mobile";
 import { stock } from "./pricing";
 
@@ -69,6 +68,29 @@ function Shell({api, uid, storageKey, pendingCoupon}: SessionProps) {
   const [signIn, showSignIn] = useState(false);
   const [message, notify] = useState("");
   const {pathname} = useLocation();
+  const save = useCallback((next: typeof basket) => {
+    setBasket(next);
+    try { localStorage.setItem(storageKey, JSON.stringify(next)); }
+    catch { notify("Браузерт хадгалах боломжгүй байна."); }
+  }, [storageKey]);
+  // Observe the receipt query even after leaving the invoice or reopening the store.
+  // The receipt screen handles QPay verification. Elsewhere only read the order.
+  const pending = basket.pending;
+  const receipt = useQuery({
+    queryKey:["order",uid,pending?.id],
+    queryFn:() => api.order(pending!.id),
+    enabled:!!uid && !!pending && pathname !== "/orders/" + encodeURIComponent(pending.id),
+    refetchInterval:() => pending && Date.now() - Date.parse(pending.createdAt) < 15 * 60_000 ? 30_000 : false,
+    retry:false,
+  });
+  useEffect(() => {
+    const order = receipt.data;
+    if (!pending || !order || order.id !== pending.id || order.userId !== uid) return;
+    const paid = order.paymentStatus === "paid";
+    if (!paid && order.status !== "cancelled" && ["pending","awaiting_payment"].includes(order.paymentStatus)) return;
+    save(settleBasket(basket,paid));
+    if (paid) notify("Захиалга амжилттай!");
+  }, [receipt.data,uid,pending,basket,save]);
   const catalog = useQuery({queryKey:["catalog"], queryFn:api.catalog, staleTime:60000});
   const profile = useQuery({queryKey:["profile",uid], queryFn:api.profile, enabled:!!uid});
   const coupons = useQuery({queryKey:["coupons",uid], queryFn:api.coupons});
@@ -106,15 +128,11 @@ function Shell({api, uid, storageKey, pendingCoupon}: SessionProps) {
       {uid && <button onClick={() => void api.signOut()}>Гарах</button>}</div>;
   }
   if (!catalog.data || (uid && !profile.data)) return <p className="container">Уншиж байна…</p>;
-  function save(next: typeof basket) {
-    setBasket(next);
-    try { localStorage.setItem(storageKey, JSON.stringify(next)); }
-    catch { notify("Браузерт хадгалах боломжгүй байна."); }
-  }
   const store: Store = {
     api, phone, searchKey:storageKey + ":search", ...catalog.data, user:profile.data ?? null, coupons:coupons.data ?? [], ...basket,
     login:() => showSignIn(true), loginForCoupon:id => { pendingCoupon.current = id; showSignIn(true); }, notify, refresh:() => client.invalidateQueries(),
-    setCart:cart => save({...basket,cart}),
+    setCart:cart => save(changeCart(basket,cart)),
+    trackCheckout:(id,createdAt,items) => save(changeCart({...basket,pending:{id,createdAt,items}}, basket.cart)),
     toggle:id => {
       const f = basket.favorites;
       save({...basket, favorites:f.includes(id) ? f.filter(i => i !== id) : [...f,id]});
@@ -133,6 +151,13 @@ function Shell({api, uid, storageKey, pendingCoupon}: SessionProps) {
       return true;
     },
   };
+  // The challenge iframe is attached to document.body, outside a modal's interactive layer.
+  if (signIn) return <StoreContext.Provider value={store}>
+    <main className="signin">
+      <LoginForm/>
+      <button onClick={() => { pendingCoupon.current = null; showSignIn(false); }}>Буцах</button>
+    </main>
+  </StoreContext.Provider>;
   return <StoreContext.Provider value={store}>
     {phone ? <MobileHeader/> : <Header/>}
     <main className="container">
@@ -159,7 +184,6 @@ function Shell({api, uid, storageKey, pendingCoupon}: SessionProps) {
       <Link to="/orders">Захиалгууд</Link><Link to="/account?tab=help">Тусламж</Link>
     </footer>}
     {message && <div role="status" className="toast">{message}</div>}
-    {signIn && <Modal title="Нэвтрэх" close={() => { pendingCoupon.current = null; showSignIn(false); }}><LoginForm/></Modal>}
   </StoreContext.Provider>;
 }
 

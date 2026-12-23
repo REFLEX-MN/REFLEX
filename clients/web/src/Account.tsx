@@ -12,26 +12,32 @@ export function LoginForm() {
   const captcha = useRef<HTMLDivElement>(null);
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
+  const [confirmation, setConfirmation] = useState<{confirm:(code:string) => Promise<void>}>();
   const send = useMutation({
     mutationFn: () => api.sendCode(phone, captcha.current!),
+    onSuccess: confirm => {
+      setConfirmation({confirm});
+      setCode("");
+    },
   });
   const verify = useMutation({
-    mutationFn: () => send.data!(code),
+    mutationFn: () => confirmation!.confirm(code),
   });
   const pending = send.isPending || verify.isPending;
   return <form className="customer-form" onSubmit={event => {
     event.preventDefault();
     if (pending) return;
-    if (send.data) verify.mutate();
+    if (confirmation) verify.mutate();
     else send.mutate();
   }}>
     <h2>Нэвтрэх</h2>
     {api.demo ? <p className="muted">Туршилтын горим. 8 оронтой жишээ дугаар ашиглана уу. Мессеж илгээхгүй.</p>
       : <p className="muted">Таны утсанд баталгаажуулах код илгээнэ.</p>}
-    {send.data ? <>
+    {confirmation ? <>
       <div className="customer-actions">
         +976 {phone}
         <button type="button" disabled={pending} onClick={() => {
+          setConfirmation(undefined);
           send.reset();
           verify.reset();
           setCode("");
@@ -46,7 +52,6 @@ export function LoginForm() {
       <button className="primary" disabled={pending}>Нэвтрэх</button>
       <button type="button" disabled={pending} onClick={() => {
         verify.reset();
-        setCode("");
         send.mutate();
       }}>Код дахин авах</button>
     </> : <>
@@ -56,9 +61,9 @@ export function LoginForm() {
             maxLength={8} value={phone} disabled={pending} onChange={event => setPhone(event.target.value)} />
         </div>
       </label>
-      {send.isError && <span className="error" role="alert">Код авахад алдаа гарлаа. Дахин оролдоно уу.</span>}
       <button className="primary" disabled={pending}>Код авах</button>
     </>}
+    {send.isError && <span className="error" role="alert">Код авахад алдаа гарлаа. Дахин оролдоно уу.</span>}
     <div ref={captcha} />
   </form>;
 }

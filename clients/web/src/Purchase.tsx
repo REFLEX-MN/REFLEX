@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Minus, Plus, ShoppingBag, Trash2 } from "lucide-react";
@@ -140,7 +140,7 @@ async function checkoutKey(userId: string, request: Checkout) {
 }
 
 export function CheckoutPage() {
-  const { user, cart:basket, api, coupons, refresh } = useStore();
+  const { user, cart:basket, api, coupons, refresh, trackCheckout } = useStore();
   const {state} = useLocation();
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -151,7 +151,7 @@ export function CheckoutPage() {
   const cart = direct ? selectedItem.success ? [selectedItem.data] : [] : basket;
   const [deliveryOption, setOption] = useState<Checkout["deliveryOption"]>(params.get("delivery") === "pickup" ? "pickup" : "delivery");
   const [selected, setSelected] = useState<string>();
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<Address | "new">();
   const [notes, setNotes] = useState("");
   const [couponIds, setCoupons] = useState<string[]>();
   const addresses = user?.addresses ?? [];
@@ -159,10 +159,12 @@ export function CheckoutPage() {
   const delivery = deliveryOption === "delivery";
   const save = useMutation({
     mutationFn: async (entry: Address) => {
-      await api.addresses([...addresses, entry]);
+      const next = addresses.some(a => a.id === entry.id)
+        ? addresses.map(a => a.id === entry.id ? entry : a) : [...addresses,entry];
+      await api.addresses(next);
       await refresh();
       setSelected(entry.id);
-      setEditing(false);
+      setEditing(undefined);
     },
   });
   const request = { items: cart, deliveryOption, couponIds };
@@ -180,10 +182,10 @@ export function CheckoutPage() {
         sessionStorage.removeItem("checkout-key");
       }
     },
-    onSuccess: result => {
+    onSuccess: (result,request) => {
       sessionStorage.removeItem("checkout-key");
       sessionStorage.removeItem("checkout-signature");
-      if (!direct) sessionStorage.setItem("checkout-cart:" + result.id, JSON.stringify(cart));
+      if (!direct) trackCheckout(result.id, result.createdAt, request.items);
       navigate("/orders/" + encodeURIComponent(result.id), { replace: true });
       void refresh();
     },
@@ -203,14 +205,17 @@ export function CheckoutPage() {
         </div>
         <b>{user?.phone}</b>
         {delivery && (editing || !addresses.length ? <>
-          <AddressForm onCancel={() => addresses.length ? setEditing(false) : direct ? navigate(-1) : navigate("/cart")} onSave={entry => save.mutate(entry)}/>
+          <AddressForm initial={editing === "new" ? undefined : editing} onCancel={() => addresses.length ? setEditing(undefined) : direct ? navigate(-1) : navigate("/cart")} onSave={entry => save.mutate(entry)}/>
           {save.error && <p className="error">{save.error.message}</p>}
         </> : <>
           {addresses.map(a => <label className="purchase-choice" key={a.id}>
             <input type="radio" name="address" checked={a.id === address?.id} onChange={() => setSelected(a.id)}/>
             {addressText(a)}
           </label>)}
-          {addresses.length < 10 && <button className="secondary" onClick={() => setEditing(true)}>Хаяг нэмэх</button>}
+          {address && (!address.districtId || !address.horooId) &&
+            <p className="error" role="alert">Хаягаа засаж дүүрэг, хороогоо сонгоно уу.</p>}
+          <button className="secondary" onClick={() => setEditing(address)}>Хаяг засах</button>
+          {addresses.length < 10 && <button className="secondary" onClick={() => setEditing("new")}>Хаяг нэмэх</button>}
         </>)}
         <label>Захиалгын тайлбар
           <textarea rows={2} value={notes} maxLength={500} onChange={e => setNotes(e.target.value)} />
@@ -234,7 +239,7 @@ export function CheckoutPage() {
         {order.error && <p className="error" role="alert">{order.error.message}</p>}
         {order.error instanceof RequestError && order.error.orderId &&
           <Link className="secondary" to={"/orders/" + encodeURIComponent(order.error.orderId)}>Өмнөх захиалгыг харах</Link>}
-        <button className="primary" disabled={(order.error instanceof RequestError && order.error.code === "earlier_order_paid") || !quote.data || quote.isError || quote.isFetching || order.isPending || save.isPending || (delivery && (!address || editing))}
+        <button className="primary" disabled={(order.error instanceof RequestError && order.error.code === "earlier_order_paid") || !quote.data || quote.isError || quote.isFetching || order.isPending || save.isPending || (delivery && (!address?.districtId || !address.horooId || !!editing))}
           onClick={() => order.mutate({ ...request, deliveryAddress: delivery ? address : null, couponIds: applied, notes: notes.trim() || null })}>
           {order.isPending ? "Захиалга үүсгэж байна…" : "QPay-аар төлөх"}
         </button>
@@ -308,7 +313,7 @@ function PaymentLinks({ order }: { order: Order }) {
 }
 
 export function OrderDetail() {
-  const { api, user, cart, setCart, refresh, notify } = useStore();
+  const { api, user, refresh } = useStore();
   const { id = "" } = useParams();
   const client = useQueryClient();
   const key = ["order", user?.id, id];
@@ -340,15 +345,6 @@ export function OrderDetail() {
     retry: false,
   });
   const o = query.data;
-  useEffect(() => {
-    if (o?.paymentStatus !== "paid") return;
-    // A historical receipt must not empty a shopper's new cart.
-    const snapshot = sessionStorage.getItem("checkout-cart:" + id);
-    if (!snapshot) return;
-    sessionStorage.removeItem("checkout-cart:" + id);
-    if (snapshot === JSON.stringify(cart)) setCart([]);
-    notify("Захиалга амжилттай!");
-  }, [id, o?.paymentStatus, cart, setCart, notify]);
   if (!o) return <section className="purchase">
     {query.error ? <><p className="error">{query.error.message}</p>
       <button className="secondary" onClick={() => void query.refetch()}>Дахин оролдох</button></> : "Уншиж байна…"}

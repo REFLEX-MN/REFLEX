@@ -25,16 +25,14 @@ export function preorder(product: Product) {
 // actual invoice. Never use this path as a fallback for a rejected server quote.
 export function mobileQuote(products: Product[], data: Checkout): OrderQuoteResponse {
   if (data.couponIds?.length) throw Error("Купон ашиглах боломжгүй байна.");
-  const quantities = new Map<string,number>();
   let subtotal = 0;
   for (const line of data.items) {
     const product = products.find(p => p.id === line.productId);
-    const key = JSON.stringify([line.productId, line.size]);
-    const total = (quantities.get(key) ?? 0) + line.quantity;
-    if (!product || !product.sizes.includes(line.size) || total > stock(product,line.size)) {
+    // Only checkout can credit units reserved by this customer's earlier invoice.
+    // CartLines still warns when public stock is lower than the requested quantity.
+    if (!product || !product.sizes.includes(line.size)) {
       throw Error("Барааны үлдэгдэл хүрэлцэхгүй байна. Сагсаа шалгана уу.");
     }
-    quantities.set(key,total);
     subtotal += price(product) * line.quantity;
   }
   const deliveryFee = data.deliveryOption === "delivery" ? deliveryFeeMnt : 0;

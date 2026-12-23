@@ -173,7 +173,7 @@ export function MobileShop() {
   const [params] = useSearchParams();
   const {categories, products} = useStore();
   if (params.has("all")) return <MobileSearch all/>;
-  if (params.size) return <Shop/>;
+  if (params.toString()) return <Shop/>;
   const menu = catalogCategories(categories).map(c => ({...c, count:products.filter(p => p.categoryId === c.id).length}));
   const sale = products.filter(p => price(p) < p.price);
   const discount = Math.max(0, ...sale.map(p => Math.round(100*(1-price(p)/p.price))));

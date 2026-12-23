@@ -10,6 +10,7 @@ export interface Store extends Catalog {
   coupons: Coupon[];
   cart: Line[];
   setCart: (items: Line[]) => void;
+  trackCheckout: (id:string, createdAt:string, items:Line[]) => void;
   add: (line: Line) => boolean;
   favorites: string[];
   toggle: (productId: string) => void;

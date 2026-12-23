@@ -20,8 +20,9 @@ test("mobile checkout prices delivery and pickup using the current sale", () => 
   });
 });
 
-test("mobile checkout rejects excess shared stock and unsupported coupons", () => {
+test("mobile estimates allow retrying reserved stock but reject invalid variants and coupons", () => {
   const items = [line,{...line,color:"Цагаан",quantity:2}];
-  expect(() => mobileQuote([item],{items,deliveryOption:"delivery"})).toThrow(/үлдэгдэл/);
+  expect(mobileQuote([{...item,stock:{M:0}}],{items,deliveryOption:"delivery"}).total).toBe(246000);
+  expect(() => mobileQuote([item],{items:[{...line,size:"S"}],deliveryOption:"delivery"})).toThrow(/үлдэгдэл/);
   expect(() => mobileQuote([item],{items:[line],deliveryOption:"pickup",couponIds:["promo"]})).toThrow(/Купон/);
 });

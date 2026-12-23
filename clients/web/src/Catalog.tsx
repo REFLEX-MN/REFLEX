@@ -88,8 +88,10 @@ export function Shop() {
   function change(key: string, value: string) {
     const next = new URLSearchParams(params);
     if (key === "size") {
-      if (selected.includes(value)) next.delete(key, value);
-      else next.append(key, value);
+      if (selected.includes(value)) {
+        next.delete(key);
+        for (const size of selected) if (size !== value) next.append(key, size);
+      } else next.append(key, value);
     } else if (value) next.set(key,value);
     else next.delete(key);
     if (key === "ready" || key === "preorder") next.delete(key === "ready" ? "preorder" : "ready");

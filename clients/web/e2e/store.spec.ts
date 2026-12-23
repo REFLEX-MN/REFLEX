@@ -176,3 +176,58 @@ test("phone pickup buys only the selected variant and leaves the existing basket
   await expect(page.getByRole("main")).toContainText("Ноосон малгай");
   await expect(page.getByRole("main")).not.toContainText("Shell хүрэм");
 });
+
+test("returning from a bank after leaving the invoice removes only the paid items", async ({page,context}) => {
+  await page.goto("/product/18");
+  await page.getByText("Сагсанд нэмэх").click();
+  await page.getByRole("link",{name:"Сагс (1)"}).click();
+  await page.getByText("Худалдан авах").click();
+  await signIn(page);
+  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  await page.getByText("QPay-аар төлөх").click();
+  await expect(page.getByRole("heading",{name:"QPay төлбөр"})).toBeVisible();
+  await page.goto("/product/30");
+  await page.getByRole("button",{name:"M",exact:true}).click();
+  await page.getByText("Сагсанд нэмэх").click();
+  await expect(page.getByRole("link",{name:"Сагс (2)"})).toBeVisible();
+  // Simulate the provider callback while the receipt page is closed.
+  await page.evaluate(() => {
+    const key = "reflex.demo.v1." + localStorage.getItem("reflex.demo.v1");
+    const account = JSON.parse(localStorage.getItem(key)!);
+    account.orders[0].paymentStatus = "paid";
+    account.orders[0].status = "confirmed";
+    localStorage.setItem(key,JSON.stringify(account));
+  });
+  await page.close();
+  const reopened = await context.newPage();
+  await reopened.goto("/cart");
+  await expect(reopened.getByRole("link",{name:"Сагс (1)"})).toBeVisible();
+  await expect(reopened.getByRole("main")).toContainText("Shell хүрэм");
+  await expect(reopened.getByRole("main")).not.toContainText("Ноосон малгай");
+});
+
+test("repair a legacy delivery address before payment without duplicating it", async ({page}) => {
+  await page.goto("/account");
+  await signIn(page);
+  await expect(page.getByLabel("Нэр",{exact:true})).toBeVisible();
+  await page.evaluate(() => {
+    const key = "reflex.demo.v1." + localStorage.getItem("reflex.demo.v1");
+    const account = JSON.parse(localStorage.getItem(key)!);
+    account.profile.addresses = [{id:"legacy",city:"Улаанбаатар",district:"Баянзүрх",khoroo:"1",
+      building:"Жишээ 12",apartment:"8",isDefault:true}];
+    localStorage.setItem(key,JSON.stringify(account));
+  });
+  await page.goto("/product/18");
+  await page.getByText("Сагсанд нэмэх").click();
+  await page.getByRole("link",{name:"Сагс (1)"}).click();
+  await page.getByText("Худалдан авах").click();
+  const pay = page.getByText("QPay-аар төлөх");
+  await expect(pay).toBeDisabled();
+  await page.getByRole("button",{name:"Хаяг засах"}).click();
+  await expect(page.getByLabel("Байр, гудамж")).toHaveValue("Жишээ 12");
+  await page.getByLabel("Дүүрэг").selectOption({index:1});
+  await page.getByLabel("Хороо").selectOption({index:1});
+  await page.getByText("Хаяг хадгалах").click();
+  await expect(pay).toBeEnabled();
+  await expect(page.getByRole("radio")).toHaveCount(1);
+});
