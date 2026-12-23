@@ -320,3 +320,36 @@ test("a stale address editor cannot drop an address added in another tab", async
   await expect(second.getByText(/Жишээ 0/)).toBeVisible();
   await expect(second.getByText(/Жишээ 1/)).toBeVisible();
 });
+
+test("payment during replacement checkout keeps the first receipt and stops a second payment prompt", async ({page}) => {
+  await page.goto("/product/18");
+  await page.getByText("Сагсанд нэмэх").click();
+  async function checkout(login = false) {
+    await page.getByRole("link",{name:"Сагс (1)"}).click();
+    await page.getByText("Худалдан авах").click();
+    if (login) await signIn(page);
+    await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  }
+  await checkout(true);
+  await page.getByText("QPay-аар төлөх").click();
+  await expect(page.getByText("Туршилтаар төлөх")).toBeVisible();
+  const receipt = page.url();
+  await checkout();
+  // Simulate confirmation after the order precheck but before invoice creation.
+  await page.evaluate(() => {
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    crypto.subtle.digest = async (algorithm,data) => {
+      const key = "reflex.demo.v1." + localStorage.getItem("reflex.demo.v1");
+      const account = JSON.parse(localStorage.getItem(key)!);
+      account.orders[0].paymentStatus = "paid";
+      account.orders[0].status = "confirmed";
+      localStorage.setItem(key,JSON.stringify(account));
+      return digest(algorithm,data);
+    };
+  });
+  await page.getByText("QPay-аар төлөх").click();
+  await expect(page.getByRole("link",{name:"Сагс (0)"})).toBeVisible();
+  await page.getByText("Өмнөх захиалгыг харах").click();
+  await expect(page).toHaveURL(receipt);
+  await expect(page.getByText("Туршилтаар төлөх")).toHaveCount(0);
+});

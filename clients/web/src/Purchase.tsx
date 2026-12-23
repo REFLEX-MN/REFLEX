@@ -197,17 +197,23 @@ export function CheckoutPage() {
           throw Error("Үнэ өөрчлөгдлөө. Захиалгын дүнг дахин шалгана уу.");
         }
         const result = await api.checkout(data,key,user!.id);
-        complete?.(result);
+        await complete(result);
         clearAttempt();
         return result;
       } catch (error) {
-        if (error instanceof RequestError && error.code === "checkout_recovery_required") clearAttempt();
+        if (error instanceof RequestError && ["checkout_recovery_required","earlier_order_paid"].includes(error.code)) clearAttempt();
         throw error;
       }
     },
     onSuccess: () => { void refresh(); },
   });
   if (direct && !cart.length) return <p role="alert">Бараагаа дахин сонгоно уу. <Link to="/shop">Дэлгүүр</Link></p>;
+  if (order.error instanceof RequestError && order.error.code === "earlier_order_paid" && order.error.orderId) {
+    return <section className="purchase">
+      <p role="alert">{order.error.message}</p>
+      <Link className="primary" to={"/orders/" + encodeURIComponent(order.error.orderId)}>Өмнөх захиалгыг харах</Link>
+    </section>;
+  }
   if (!cart.length) return <EmptyCart/>;
   const applied = quote.data?.appliedCoupons.map(c => c.couponId) ?? [];
   const active = couponIds ?? applied;

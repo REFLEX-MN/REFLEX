@@ -11,7 +11,7 @@ export interface Store extends Catalog {
   cart: Line[];
   setCart: (items: Line[]) => void;
   saveAddresses: (addresses: Address[]) => Promise<void>;
-  beginCheckout: (items:Line[] | null) => Promise<((order:Order) => void) | undefined>;
+  beginCheckout: (items:Line[] | null) => Promise<(order:Order) => Promise<void>>;
   recoverCart: (order:Order) => (() => void) | undefined;
   add: (line: Line) => boolean;
   favorites: string[];

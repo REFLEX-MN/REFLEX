@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Heart, Search, ShoppingBag, UserRound } from "lucide-react";
 import { StoreContext, useStore, type Store } from "./store";
+import type { Address } from "@reflex/contracts";
 import type { StoreApi } from "./types";
 import { Account, LoginForm } from "./Account";
 import { Cart, CheckoutPage, Orders, OrderDetail } from "./Purchase";
@@ -63,6 +64,12 @@ type SessionProps = {
   pendingCoupon: React.RefObject<string | null>;
 };
 
+// Legacy records get a fresh ID on read. Formatted text is derived by the API.
+function addressValues(addresses:Address[]) {
+  return JSON.stringify(addresses.map(a => [a.city,a.district,a.districtId,a.khoroo,a.horooId,
+    a.building,a.apartment,a.phone,a.notes,a.isDefault]));
+}
+
 function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionProps) {
   const phone = usePhone();
   const client = useQueryClient();
@@ -77,24 +84,26 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
     try { localStorage.setItem(storageKey, JSON.stringify(next)); }
     catch { notify("Браузерт хадгалах боломжгүй байна."); }
   }, [storageKey]);
-  // Observe the receipt query even after leaving the invoice or reopening the store.
-  // The receipt screen handles QPay verification. Elsewhere only read the order.
-  const pending = basket.pending;
-  const receipt = useQuery({
-    queryKey:["order",uid,pending?.id],
-    queryFn:() => api.order(pending!.id),
-    enabled:!!uid && !!pending && pathname !== "/orders/" + encodeURIComponent(pending.id),
-    refetchInterval:() => pending && Date.now() - Date.parse(pending.createdAt) < 15 * 60_000 ? 30_000 : false,
+  // A second checkout can finish while the first receipt is still refreshing.
+  // Observe both until each settles, including after a reload.
+  const receipts = useQueries({queries:(basket.pending ?? []).map(order => ({
+    queryKey:["order",uid,order.id],
+    queryFn:() => api.order(order.id),
+    enabled:!!uid && pathname !== "/orders/" + encodeURIComponent(order.id),
+    refetchInterval:():number|false => Date.now() - Date.parse(order.createdAt) < 15 * 60_000 ? 30_000 : false,
     retry:false,
-  });
+  }))});
+  const settled = receipts.find(({data}) => data && data.userId === uid &&
+    (data.status === "cancelled" || !["pending","awaiting_payment"].includes(data.paymentStatus)))?.data;
   useEffect(() => {
-    const order = receipt.data;
-    if (!pending || !order || order.id !== pending.id || order.userId !== uid) return;
-    const paid = order.paymentStatus === "paid";
-    if (!paid && order.status !== "cancelled" && ["pending","awaiting_payment"].includes(order.paymentStatus)) return;
-    save(settleBasket(basket,paid));
+    if (!settled) return;
+    const latest = latestBasket.current;
+    const paid = settled.paymentStatus === "paid";
+    const next = settleBasket(latest,settled.id,paid);
+    if (next === latest) return;
+    save(next);
     if (paid) notify("Захиалга амжилттай!");
-  }, [receipt.data,uid,pending,basket,save]);
+  }, [settled,basket,save]);
   const catalog = useQuery({queryKey:["catalog"], queryFn:api.catalog, staleTime:60000});
   const profile = useQuery({queryKey:["profile",uid], queryFn:api.profile, enabled:!!uid});
   const coupons = useQuery({queryKey:["coupons",uid], queryFn:api.coupons});
@@ -148,7 +157,7 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
         const current = await api.profile();
         if (current.id !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
         await client.cancelQueries({queryKey:key});
-        if (JSON.stringify(current.addresses) !== JSON.stringify(profile.data.addresses)) {
+        if (addressValues(current.addresses) !== addressValues(profile.data.addresses)) {
           client.setQueryData(key,current);
           throw Error("Хаяг өөрчлөгдсөн байна. Шинэ жагсаалтыг шалгаад дахин оролдоно уу.");
         }
@@ -162,30 +171,40 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
     beginCheckout:async items => {
       const current = latestBasket.current;
       if (!items) {
-        // A direct purchase must not be mistaken for an unacknowledged cart checkout.
-        if (current.submitting) save({...current,submitting:undefined});
-        return;
+        // A rejected direct purchase must not discard a cart checkout in flight.
+        return async () => {
+          const latest = latestBasket.current;
+          if (latest.submitting && latest.submitting.token === current.submitting?.token) {
+            save({...latest,submitting:undefined});
+          }
+        };
       }
       const token = crypto.randomUUID();
       // Start tracking before the fingerprint or any network request. Removed
       // units must stay removed from this attempt even when re-added later.
       save({...current,submitting:{token,started:Date.now(),original:items,items}});
-      if (current.pending) {
-        const earlier = await api.order(current.pending.id);
-        if (earlier.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
-        if (earlier.paymentStatus === "paid") {
+      const checkEarlier = async (replacementId?:string) => {
+        for (const receipt of current.pending ?? []) {
+          if (receipt.id === replacementId) continue;
+          const earlier = await api.order(receipt.id);
+          if (earlier.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
           client.setQueryData(["order",uid,earlier.id],earlier);
-          throw new RequestError("earlier_order_paid",earlier.id);
+          if (earlier.paymentStatus === "paid") throw new RequestError("earlier_order_paid",earlier.id);
         }
-      }
-      return order => {
+      };
+      await checkEarlier();
+      return async order => {
         const latest = latestBasket.current;
-        if (order.userId === uid && latest.submitting?.token === token) save(attachReceipt(latest,order));
+        if (order.userId !== uid || latest.submitting?.token !== token) return;
+        save(attachReceipt(latest,order));
+        // If payment arrived between preflight and invoice creation, do not
+        // send the shopper straight to another payment screen.
+        await checkEarlier(order.id);
       };
     },
     recoverCart:order => order.userId === uid && matchesSubmission(basket,order) ? () => {
       const latest = latestBasket.current;
-      if (matchesSubmission(latest,order)) save(settleBasket(attachReceipt(latest,order),true));
+      if (matchesSubmission(latest,order)) save(settleBasket(attachReceipt(latest,order),order.id,true));
     } : undefined,
     toggle:id => {
       const f = basket.favorites;

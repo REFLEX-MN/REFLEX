@@ -2,10 +2,12 @@ import { CheckoutItemRequestSchema, type Order } from "@reflex/contracts";
 import { z } from "zod";
 import type { Line } from "./types";
 
+const receipt = z.object({id:z.string(), items:CheckoutItemRequestSchema.array(), createdAt:z.string()});
 const saved = z.object({
   cart: CheckoutItemRequestSchema.array(), favorites: z.string().array(),
   submitting: z.object({token:z.string(), started:z.number(), original:CheckoutItemRequestSchema.array(), items:CheckoutItemRequestSchema.array()}).optional(),
-  pending: z.object({id:z.string(), items:CheckoutItemRequestSchema.array(), createdAt:z.string()}).optional(),
+  // Older storefront builds stored a single receipt.
+  pending: z.union([receipt.array(),receipt.transform(value => [value])]).optional(),
 });
 export type Basket = z.infer<typeof saved>;
 
@@ -19,9 +21,8 @@ export function changeCart(basket:Basket, cart:Line[]): Basket {
     const line = cart.find(other => sameVariant(other,item));
     return line ? [{...item,quantity:Math.min(item.quantity,line.quantity)}] : [];
   });
-  const items = basket.pending && retained(basket.pending.items);
+  const pending = basket.pending?.map(order => ({...order,items:retained(order.items)})).filter(order => order.items.length);
   const submitting = basket.submitting && {...basket.submitting,items:retained(basket.submitting.items)};
-  const pending = items?.length && basket.pending ? {...basket.pending,items} : undefined;
   return {...basket,cart,submitting,pending};
 }
 
@@ -29,24 +30,33 @@ export function changeCart(basket:Basket, cart:Line[]): Basket {
 // from matching products alone. Only offer explicit cleanup on a matching receipt.
 export function matchesSubmission(basket:Basket, order:Order) {
   const attempt = basket.submitting;
-  if (!attempt || basket.pending || !attempt.items.length || order.paymentStatus !== "paid") return false;
+  if (!attempt || basket.pending?.length || !attempt.items.length || order.paymentStatus !== "paid") return false;
   const elapsed = Date.parse(order.createdAt) - attempt.started;
   return elapsed >= -60000 && elapsed <= 15 * 60000 && attempt.original.length === order.items.length &&
     attempt.original.every(line => order.items.some(item => sameVariant(line,item) && item.quantity === line.quantity));
 }
 
-export function attachReceipt(basket:Basket, order:Order): Basket {
+export function attachReceipt(basket:Basket, order:Pick<Order,"id"|"createdAt">): Basket {
   const items = basket.submitting?.items;
-  return {...basket,submitting:undefined,pending:items?.length ? {id:order.id,createdAt:order.createdAt,items} : undefined};
+  const pending = basket.pending ?? [];
+  if (!items?.length || pending.some(entry => entry.id === order.id)) return {...basket,submitting:undefined};
+  return {...basket,submitting:undefined,pending:[...pending,{id:order.id,createdAt:order.createdAt,items}]};
 }
 
-export function settleBasket(basket:Basket, paid:boolean): Basket {
-  const cart = paid ? basket.cart.flatMap(line => {
-    const item = basket.pending?.items.find(other => sameVariant(other,line));
+export function settleBasket(basket:Basket, id:string, paid:boolean): Basket {
+  const receipt = basket.pending?.find(order => order.id === id);
+  if (!receipt) return basket;
+  // Two invoices may refer to the same units. Deduct them once from the cart
+  // and from every overlapping claim, preserving additions after submission.
+  const remaining = (lines:Line[]) => paid ? lines.flatMap(line => {
+    const item = receipt.items.find(other => sameVariant(other,line));
     const quantity = line.quantity - (item?.quantity ?? 0);
     return quantity > 0 ? [{...line,quantity}] : [];
-  }) : basket.cart;
-  return changeCart({...basket,pending:undefined},cart);
+  }) : lines;
+  const pending = basket.pending?.filter(order => order.id !== id)
+    .map(order => ({...order,items:remaining(order.items)})).filter(order => order.items.length);
+  const submitting = basket.submitting && {...basket.submitting,items:remaining(basket.submitting.items)};
+  return {...basket,cart:remaining(basket.cart),pending,submitting};
 }
 
 export function mergeLines(cart: Line[], item: Line) {
