@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths: &backend
       - "backend/**"
+      - "clients/web/**"
       - "shared/contracts/**"
       - "scripts/**"
       - "infra/**"
@@ -35,9 +36,13 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: Build, lint and test backend
+      - name: Build, lint and test Node workspaces
         run: |
           npm ci
           npm run build
           npm run lint
           npm test
+      - name: Test web checkout in Chrome
+        env:
+          PW_CHANNEL: chrome
+        run: npm run e2e --workspace @reflex/web

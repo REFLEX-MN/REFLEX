@@ -1,6 +1,6 @@
 # REFLEX
 
-REFLEX is a shopping app for a Mongolian fashion store. This repository includes the Android and iOS storefronts, the iOS staff app and their TypeScript backend.
+REFLEX is a shopping app for a Mongolian fashion store. This repository includes the web, Android and iOS storefronts, the iOS staff app and their TypeScript backend.
 
 This edition uses demo Firebase settings and placeholder URLs. It contains no live catalog, signing credentials or store accounts. You can build and test the code without connecting to the store. For a working deployment, supply your own services and app identifiers.
 
@@ -16,6 +16,10 @@ npm test
 ```
 
 The API lives in [backend/functions](backend/functions). The [shared contracts](shared/contracts) define the request and response formats. See the [environment template](backend/functions/.env.example) for optional integrations. Keep credentials out of Git.
+
+## Web
+
+Run `npm ci` and `npm run web` at the repository root. The [web storefront](clients/web/README.md) uses a local catalog and simulated sign-in and payment unless configured to connect to a store. No domain or cloud account is needed.
 
 ## Android
 

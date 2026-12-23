@@ -1,0 +1,118 @@
+import { initializeApp } from "firebase/app";
+import { getAuth, onAuthStateChanged, RecaptchaVerifier, signInWithPhoneNumber, signOut } from "firebase/auth";
+import { getToken, initializeAppCheck, ReCaptchaV3Provider } from "firebase/app-check";
+import {
+  CatalogHomeResponseSchema, ProductSchema, ProductReviewSchema, CouponSchema,
+  UserProfileSchema, NotificationPreferenceSchema, NotificationRecordSchema, BoxfoxGeoMetadataSchema,
+  OrderQuoteResponseSchema, OrderSchema,
+} from "@reflex/contracts";
+import { z } from "zod";
+import { RequestError } from "./requestError";
+import { mobileQuote } from "./pricing";
+import type { Catalog, StoreApi } from "./types";
+
+const product = ProductSchema.extend({
+  soldCount: z.number().nullish(),
+  ratingAvg: z.number().nullish(),
+  ratingCount: z.number().nullish(),
+  brand: z.string().nullish(),
+  preorder: z.object({etaMinDays:z.number(), etaMaxDays:z.number()}).nullish(),
+});
+const alert = z.object({ productId: z.string(), size: z.string(), status: z.string() });
+
+export function connected(): StoreApi {
+  const env = import.meta.env;
+  const base = env.VITE_API_BASE?.replace(/\/$/, "");
+  const options = {
+    apiKey: env.VITE_FIREBASE_API_KEY, authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
+    projectId: env.VITE_FIREBASE_PROJECT_ID, appId: env.VITE_FIREBASE_APP_ID,
+  };
+  // Hosting's public init config can predate web app registration. Auth uses
+  // the project key and auth domain. App Check also requires a web app ID.
+  if (!base || !options.apiKey || !options.authDomain || !options.projectId ||
+    (env.VITE_APP_CHECK_SITE_KEY && !options.appId)) throw Error("Missing web configuration");
+  const mobile = env.VITE_CHECKOUT_MODE === "mobile";
+  let products: Catalog["products"] = [];
+  const app = initializeApp(options);
+  const auth = getAuth(app);
+  const check = env.VITE_APP_CHECK_SITE_KEY && initializeAppCheck(app, {
+    provider: new ReCaptchaV3Provider(env.VITE_APP_CHECK_SITE_KEY), isTokenAutoRefreshEnabled: true,
+  });
+  const id = encodeURIComponent;
+
+  async function request<T extends z.ZodTypeAny>(path: string, schema: T, method = "GET", data?: unknown, key?: string): Promise<z.output<T>> {
+    const headers = new Headers();
+    if (data !== undefined) headers.set("Content-Type", "application/json");
+    if (key) headers.set("Idempotency-Key", key);
+    const viewer = auth.currentUser;
+    if (viewer) headers.set("Authorization", "Bearer " + await viewer.getIdToken());
+    if (check) headers.set("X-Firebase-AppCheck", (await getToken(check)).token);
+    if (auth.currentUser !== viewer) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+    const res = await fetch(base + "/v1/" + path, {method, headers, body: JSON.stringify(data)});
+    if (!res.ok) {
+      const error = await res.json().catch(() => null);
+      throw new RequestError(error?.code, typeof error?.details?.orderId === "string" ? error.details.orderId : undefined);
+    }
+    return schema.parse(await res.json());
+  }
+
+  return {
+    demo: false,
+    watchUser: fn => onAuthStateChanged(auth, user => fn(user?.uid ?? null)),
+    async sendCode(phone, element) {
+      const verifier = new RecaptchaVerifier(auth, element, { size: "invisible" });
+      try {
+        const otp = await signInWithPhoneNumber(auth, "+976" + phone, verifier);
+        return async code => { await otp.confirm(code); };
+      } finally {
+        verifier.clear();
+      }
+    },
+    signOut: () => signOut(auth),
+    async catalog() {
+      const [all, home] = await Promise.all([
+        request("catalog/products?limit=500", product.array()),
+        request("catalog/home", CatalogHomeResponseSchema),
+      ]);
+      // Preserve the app's curated order, using current stock and prices from the full list.
+      const picks = [...home.featuredProducts, ...home.homeSections.filter(s => s.isVisible)
+        .flatMap(s => s.products), ...home.newArrivals, ...home.saleProducts];
+      const byId = new Map(all.filter(p => p.status === "active").map(p => [p.id,p]));
+      const ids = new Set([...picks.map(p => p.id), ...byId.keys()]);
+      products = Array.from(ids).flatMap(id => byId.get(id) ?? []);
+      return {products, categories:home.categories, campaigns:home.campaigns};
+    },
+    similar: async productId => (await request("catalog/products/" + id(productId) + "/similar",
+      z.object({id:z.string()}).array())).map(p => p.id),
+    profile: async () => (await request("session/bootstrap", z.object({profile: UserProfileSchema}), "POST")).profile,
+    updateProfile: data => request("me", UserProfileSchema, "PUT", data),
+    addresses: addresses => request("me/addresses", z.unknown(), "PUT", {addresses}),
+    geo: () => request("delivery/metadata/boxfox", BoxfoxGeoMetadataSchema),
+    coupons: async () => mobile ? [] : request("coupons", CouponSchema.array()),
+    claim: coupon => request("coupons/" + id(coupon) + "/claim", CouponSchema, "POST"),
+    quote: async data => mobile ? mobileQuote(products, data)
+      : request("orders/quote", OrderQuoteResponseSchema, "POST", data),
+    checkout: (data, key) => {
+      const body = data.couponIds?.length ? data : {...data, couponIds: undefined};
+      return request("orders/checkout/qpay", OrderSchema, "POST", body, key);
+    },
+    orders: archived => request("orders" + (archived ? "?archived=true" : ""), OrderSchema.array()),
+    order: order => request("orders/" + id(order), OrderSchema),
+    payment: order => request("orders/" + id(order) + "/payment-status", OrderSchema),
+    async orderAction(order, action) {
+      const path = "orders/" + id(order);
+      if (action === "cancel") return request(path + "/cancel", OrderSchema, "POST", undefined, crypto.randomUUID());
+      await request(path + "/" + action, z.unknown(), "POST");
+      return request(path, OrderSchema);
+    },
+    reviews: product => request("reviews?productId=" + id(product), ProductReviewSchema.array()),
+    review: data => request("reviews", ProductReviewSchema, "POST", data),
+    alerts: () => request("stock-alerts", alert.array()),
+    alert: (productId, size, subscribe) => request("stock-alerts", z.unknown(), subscribe ? "POST" : "DELETE", {productId, size}),
+    notifications: () => request("notifications", NotificationRecordSchema.array()),
+    read: item => request("notifications/" + id(item) + "/read", z.unknown(), "POST"),
+    preferences: () => request("notifications/preferences", NotificationPreferenceSchema),
+    updatePreferences: data => request("notifications/preferences", NotificationPreferenceSchema, "PATCH", data),
+    feedback: data => request("feedback", z.unknown(), "POST", data),
+  };
+}

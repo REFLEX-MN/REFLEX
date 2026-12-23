@@ -1,0 +1,64 @@
+.pd-path { padding: 18px 0; color: #aaa; font-size: 13px }
+.pd-path a, .pd-info a { text-decoration: underline; text-underline-offset: 3px }
+.pd-view {
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
+  gap: clamp(24px, 5vw, 80px);
+  align-items: start;
+}
+.pd-page > h2 { margin: 46px 0 18px; text-transform: uppercase; font-size: 22px }
+.pd-gallery > :is(img,video) {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 78vh;
+  object-fit: contain;
+  background: #101010;
+}
+.pd-thumbs { display: flex; overflow-x: auto; gap: 8px; margin-top: 10px }
+.pd-thumbs button { width: 64px; height: 80px; flex: none; border: 1px solid transparent }
+.pd-thumbs img { display: block; width: 100%; height: 100%; object-fit: cover }
+.pd-thumbs button[aria-pressed=true] { border-color: #fff }
+.pd-quick .pd-gallery { width: 70px; float: left; margin-right: 14px }
+.pd-quick .pd-gallery > :is(img,video) { height: 88px; object-fit: cover }
+.pd-quick .pd-info { display: block }
+.pd-quick .pd-name { margin-right: 26px }
+.pd-quick .pd-name h2 { font-size: 20px }
+.pd-quick .pd-price { display: block; margin: 5px 0 18px; min-height: 48px }
+.pd-quick .pd-info > :nth-child(n+3) { clear: both; display: block; margin-top: 16px }
+.pd-quick .pd-info > button { width: 100% }
+.pd-quick .pd-info > .pd-preorder { display: flex }
+.pd-info { display: grid; gap: 19px; overflow-wrap: anywhere; font-size: 14px }
+.pd-name { display: flex; justify-content: space-between; align-items: center; gap: 10px }
+.pd-name :is(h1,h2) { line-height: 1.1; letter-spacing: -.035em; font-size: clamp(26px, 2.6vw, 40px) }
+.pd-name button { padding: 6px }
+.pd-price { font-size: 20px }
+.pd-price s { font-weight: 400; font-size: 15px; margin-left: 6px }
+.pd-info > .primary { min-height: 48px }
+.pd-info .primary:disabled, .pd-info .secondary:disabled { opacity: .55; cursor: default }
+.pd-choices, .pd-preorder { display: flex; gap: 7px; margin-top: 9px; flex-wrap: wrap }
+.pd-preorder { flex-wrap: nowrap; align-items: center; line-height: 1.5 }
+.pd-preorder input { width: 17px; height: 17px; flex: none; accent-color: white }
+.pd-choices button { border: 1px solid #444; min-width: 48px; min-height: 42px; padding: 8px 12px }
+.pd-choices button:hover { border-color: #fff }
+.pd-choices .pd-empty { text-decoration: line-through; color: #999 }
+.pd-choices button[aria-pressed=true] { color: #000; background: #fff; border-color: #fff }
+.pd-info > details { border-top: 1px solid #333; padding-top: 16px }
+.pd-info p { white-space: pre-line; line-height: 1.55; margin: 10px 0 }
+.pd-info summary { font-weight: 600; cursor: pointer }
+.pd-guide { margin-top: 14px; font-size: 13px }
+.pd-guide summary { font-weight: 400; text-decoration: underline; text-underline-offset: 3px }
+.pd-guide table { width: 100%; border-collapse: collapse; text-align: left }
+.pd-guide :is(td,th) { border-bottom: 1px solid #333; padding: 8px 2px }
+.pd-reviews article { margin: 16px 0; padding-bottom: 10px; border-bottom: 1px solid #333 }
+.pd-reviews form { display: grid; gap: 10px; margin-top: 18px }
+.pd-reviews form div button { padding: 6px 12px 6px 0 }
+.pd-reviews > button { margin-top: 16px }
+@media (max-width: 720px) {
+  .pd-view { grid-template-columns: minmax(0, 1fr); gap: 18px }
+  .pd-gallery > :is(img,video) { max-height: 53svh }
+  .pd-info { gap: 14px }
+  .pd-path { padding: 12px 0 }
+  .pd-thumbs button { width: 42px; height: 52px }
+  .pd-guide table { font-size: 12px }
+}

@@ -1,0 +1,54 @@
+.purchase {
+  margin: 32px auto 64px;
+  max-width: 1040px;
+  display: grid;
+  gap: 24px;
+  grid-template-columns: minmax(0, 1fr);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.purchase h1 { font-size: clamp(24px, 3vw, 34px); letter-spacing: -.035em }
+.purchase h2 { font-size: 18px }
+.purchase p { margin: 0 }
+.purchase button:disabled { opacity: .45; cursor: default }
+.purchase a:hover { text-decoration: underline }
+.purchase-columns { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(330px, 1fr); gap: 6% }
+.purchase-stack, .purchase-summary { display: flex; flex-direction: column; align-items: stretch; gap: 16px; min-width: 0 }
+fieldset.purchase-stack { padding: 0; border: none; margin: 0 }
+.purchase-stack textarea { display: block; width: 100%; margin-top: 8px }
+.purchase-summary > a { text-align: center }
+.purchase-line, .purchase-row {
+  display: flex;
+  gap: 16px;
+  border-top: 1px solid #333;
+  padding: 16px 0;
+}
+.purchase-line > :last-child { margin-left: auto; white-space: nowrap }
+.purchase-line img { width: 84px; aspect-ratio: 4/5; object-fit: cover; align-self: flex-start }
+.purchase-line p { font-size: 14px; margin-top: 4px }
+.purchase-summary .purchase-line img { width: 56px }
+.purchase-stepper, .purchase-choice, .purchase-tabs, .purchase-banks { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+.purchase-stepper { gap: 0; margin: 10px 0 0 -8px }
+.purchase-stepper span { min-width: 24px; text-align: center }
+.purchase-stepper button { display: grid; place-items: center; width: 36px; height: 36px }
+.purchase-stepper button:last-child { margin-left: 8px }
+.purchase-choice { flex-wrap: nowrap; cursor: pointer }
+.purchase-choice input { width: 18px; height: 18px; flex-shrink: 0; accent-color: white }
+.purchase-tabs { border-bottom: 1px solid #333; gap: 24px }
+.purchase-tabs button { padding: 10px 0; color: #aaa; border-bottom: 2px solid transparent }
+.purchase-tabs [aria-pressed=true] { color: white; border-color: white; font-weight: bold }
+.purchase-totals > div { display: flex; justify-content: space-between; padding: 6px 0; gap: 12px }
+.purchase-totals > div:last-child { border-top: 1px solid #333; padding-top: 16px; margin-top: 8px; font-size: 19px }
+.purchase-row { align-items: center; flex-wrap: wrap; margin-bottom: -24px }
+.purchase-row span { flex: 1 }
+.purchase-row small { display: block; margin-top: 4px; color: #aaa }
+.purchase-progress { margin: 0; padding-left: 22px; color: #aaa; line-height: 2 }
+.purchase-progress [aria-current=step] { color: white; font-weight: bold; text-decoration: underline }
+@media(max-width: 760px) {
+  .purchase { margin-top: 20px; gap: 18px; font-size: 14px }
+  .purchase-columns { grid-template-columns: minmax(0, 1fr); gap: 26px }
+  .purchase-line, .purchase-row { gap: 10px }
+  .purchase-line img { width: 64px }
+  .purchase-row { margin-bottom: -18px }
+  .purchase-row svg { display: none }
+}

@@ -1,0 +1,149 @@
+@media (max-width:600px) {
+  :root {
+    --side:16px;
+    --edge:10px;
+    --bar:calc(45px + env(safe-area-inset-bottom));
+    scroll-padding-block:96px var(--bar);
+  }
+  body { padding:env(safe-area-inset-top) 0 var(--bar) }
+  main.container { width:calc(100% - 2 * var(--edge)) }
+  .toast { bottom:calc(var(--bar) + 12px); z-index:6 }
+  .phone-tabs {
+    position:fixed; inset:auto 0 0; z-index:5; display:flex; border-top:1px solid #333;
+    padding-bottom:env(safe-area-inset-bottom); background:#000; color:#999; font-size:12px;
+  }
+  .phone-tabs a { flex:1; display:flex; align-items:center; justify-content:center; height:44px }
+  .phone-tabs a[aria-current] { color:#fff; font-weight:600 }
+  .phone-tabs i { width:6px; height:6px; border-radius:50%; background:#f33; margin:-10px -8px 0 2px }
+  .phone-back,.phone-update,.phone-menu > * { display:flex; align-items:center; justify-content:space-between }
+  .phone-back { padding:0 6px; background:#000; border-bottom:1px solid #222 }
+  .phone-back :is(a,button),.phone-menu div a,.phone-search button { min-width:44px; min-height:44px; display:grid; place-items:center }
+  .phone-back :is(b,a) { padding-inline:10px; font-size:16px; font-weight:600 }
+  .phone-back svg { width:21px }
+  .phone-home,.phone-strip,.phone-menu,.phone-update,.phone-coupons { margin-inline:calc(-1 * var(--edge)) }
+  .phone-home { position:sticky; z-index:4; top:0; background:#000 }
+  .phone-home > div { display:flex; align-items:center; gap:10px; padding:6px var(--side) 8px }
+  .phone-home b,.phone-menu div b { font:bold italic 22px/1 Helvetica,Arial,sans-serif; letter-spacing:-.024em }
+  .phone-field { flex:1; display:flex; align-items:center; gap:8px; border:1px solid #393939; height:38px; padding:0 12px; color:#aaa }
+  .phone-home .tabs { position:relative; padding:0 var(--side); gap:18px; color:#aaa }
+  .phone-home .tabs a { padding:10px 0 }
+  .phone-strip { display:flex; flex-wrap:wrap; gap:4px 14px; padding:7px var(--side); font-size:13px; background:#121212 }
+  .phone-update { min-height:48px; padding:8px var(--side); border-bottom:1px solid #252525 }
+  .phone-circles { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px 4px; margin:14px 2px 0; text-align:center; font-size:11.5px }
+  .phone-circles a { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  .phone-circles span {
+    width:min(54px,100%); aspect-ratio:1; margin:0 auto 4px; display:grid; place-items:center;
+    border:1px solid #262626; border-radius:50%; overflow:hidden; background:#151515; font-size:20px;
+  }
+  .phone-circles img { display:block; width:100%; height:100%; object-fit:cover; object-position:50% 34%; min-height:0 }
+  .phone-title,.phone-flash .section-title {
+    display:flex; justify-content:space-between; align-items:center; gap:6px; letter-spacing:-.024em;
+    font-size:16px; padding:18px 6px 9px;
+  }
+  .phone-coupons { display:flex; overflow:auto; margin-top:16px; scroll-snap-type:x mandatory; scrollbar-width:none }
+  .phone-coupons .offer { flex:0 0 100%; scroll-snap-align:start; padding-inline:var(--side) }
+  .phone-coupons .offer :is(a,button) { min-height:44px }
+  .phone-flash .grid { display:flex; overflow:auto; gap:8px; scrollbar-width:none }
+  .phone-flash .tile { flex:0 0 34% }
+  .phone-flash .section-title h2 { font-size:clamp(13px,4vw,16px) }
+  .phone-flash .section-title time { font-size:12px; letter-spacing:0 }
+  .phone-flash .section-title a { gap:0 }
+  .phone-flash :is(.save,.tile-info > :not(strong)) { display:none }
+  .phone-flash .tile .tile-info { font-size:0 }
+  .phone-flash .tile-info strong { font-size:13px }
+  .campaign { display:block; margin-top:16px }
+  .grid,.catalog .grid { gap:16px 8px; padding-bottom:16px }
+  .tile { container-type:inline-size }
+  .tile .save { width:44px; height:44px }
+  .tile .save svg { width:20px }
+  .tile .plus { width:44px; height:44px; top:calc(125cqw - 44px); bottom:auto; border:0 }
+  .tile .plus svg {
+    width:30px; height:30px; padding:5px; background:#000a; color:#fff; border:1px solid #fff8; border-radius:50%;
+  }
+  .tile-info,.catalog .tile-info { margin-top:6px; font-size:13.5px; padding:0; line-height:1.25 }
+  .tile-info strong { margin-top:4px; font-size:15px; font-weight:750 }
+  .tile-info s { display:inline-block; font-size:12px; margin-left:2px }
+  .sale-price,.pd-price:has(s) { color:#ff5048 }
+  .tile-stats { display:flex; flex-wrap:wrap; gap:2px 6px; color:#aaa; margin-top:4px }
+  .tile-stats:empty { display:none }
+  .photo b.discount { top:7px; left:0; font-size:11.5px; padding:4px 7px; background:#e23630 }
+  .phone-menu > * { border-bottom:1px solid #252525; padding:12px var(--side); min-height:90px; gap:12px }
+  .phone-menu > div { position:sticky; top:0; background:#000; min-height:82px; padding-right:4px }
+  .phone-menu div b { font-size:33px }
+  .phone-menu a b { font-size:clamp(25px,8.15vw,32px); letter-spacing:-.025em; overflow-wrap:anywhere }
+  .phone-menu a span { color:#999; margin-left:auto }
+  .phone-search { margin:16px 6px 0; height:42px; padding-right:0 }
+  .phone-search:focus-within { border-color:#888 }
+  .phone-search input[type=search] { background:none; border:none; outline:none; padding:0; height:100%; font-size:16px; color:#fff }
+  .phone-search input::-webkit-search-cancel-button { display:none }
+  .phone-search ~ .phone-title,.phone-title h2 { font-size:14px }
+  .phone-title button { color:#aaa; font-size:13px; padding:6px 0 }
+  .phone-history { display:flex; flex-wrap:wrap; gap:8px; padding:0 6px 6px }
+  .phone-history button { padding:10px 14px; min-height:42px; border:1px solid #333; color:#ccc; overflow-wrap:anywhere; max-width:100% }
+  .phone-results .catalog-title h1 { width:auto; font-size:15px; letter-spacing:0 }
+  .catalog-title { padding:12px 6px; gap:6px }
+  .catalog-title .filter-open,.catalog-title select { min-height:44px; font-size:13px }
+  .pd-view .pd-gallery { margin-inline:calc(-1 * var(--edge)) }
+  .pd-info { padding-inline:6px }
+  .pd-choices button { min-height:44px }
+  .pd-page > h2 { font-size:16px; margin:26px 6px 12px }
+  .purchase,.customer,.signin { padding-inline:6px }
+  dialog:has(.pd-quick),dialog:has(.filters) {
+    position:fixed; inset:auto 0 0; margin:0; width:100%; max-width:none;
+    background:#080808; border:none; border-top:1px solid #444; overscroll-behavior:contain;
+  }
+  .modal:has(.pd-quick,.filters) { padding:12px 18px calc(22px + env(safe-area-inset-bottom)) }
+  .modal:has(.pd-quick,.filters)::before { content:""; display:block; width:40px; height:4px; background:#555; margin:0 auto 16px }
+  .modal:has(.pd-quick,.filters) .close { top:20px; right:5px; padding:10px }
+  .pd-quick .pd-gallery { width:64px; margin-right:12px }
+  .pd-quick .pd-gallery > :is(img,video) { height:80px }
+  .pd-quick .pd-info { padding:0 }
+  .pd-quick .pd-name h2,.pd-quick .pd-price { font-size:16px; letter-spacing:0 }
+  .pd-quick .pd-name button { display:none }
+  .pd-quick .pd-price { margin-top:8px; min-height:54px }
+  .pd-quick .pd-price s { font-size:13px; margin-left:2px }
+  .pd-quick .pd-choices button { flex:1; padding-inline:6px; min-width:42px }
+  .pd-quick .pd-info > .primary { font-size:16px; margin-top:20px; min-height:50px }
+
+  .phone-profile,.phone-cart { padding:20px 6px; overflow-wrap:anywhere }
+  .phone-profile h1,.phone-cart h1 { display:flex; align-items:center; justify-content:space-between; font-size:26px; letter-spacing:-.03em; padding-bottom:14px }
+  .phone-profile > :is(a,button:not(.primary)) {
+    display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:57px;
+    width:100%; font-size:16px; border-bottom:1px solid #292929;
+  }
+  .phone-profile svg { width:18px; color:#999 }
+  .phone-profile small { display:block; color:#aaa; margin-top:4px }
+  .phone-profile > button.primary { width:100%; margin:6px 0 16px }
+  .phone-cart h1 span { font-size:14px; font-weight:400; letter-spacing:0; color:#aaa }
+  .phone-empty { display:grid; justify-items:center; text-align:center; gap:16px; padding:20svh 20px; color:#aaa; line-height:1.4 }
+  .phone-empty svg { stroke-width:1 }
+  .phone-empty strong { font-size:18px; font-weight:500; color:#fff }
+  .phone-cart .purchase-line { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:0 12px; align-items:start }
+  .phone-cart .purchase-line img { width:78px; grid-row:1/3 }
+  .phone-cart .purchase-line > div { display:contents }
+  .phone-cart .purchase-line a { grid-column:2; font-size:15px; font-weight:bold }
+  .phone-cart .purchase-line p { grid-column:2/-1 }
+  .phone-cart .purchase-line strong { grid-area:1/3; font-size:15px }
+  .phone-cart .purchase-stepper { grid-column:2/-1; margin:8px 0 0 }
+  .phone-cart .purchase-stepper button { width:44px; height:44px }
+  .phone-cart .purchase-stepper button:last-child { margin-left:auto }
+  .phone-cart .purchase-totals { border-top:1px solid #333; padding:14px 0 26px; font-size:15px; color:#aaa }
+  .phone-cart .purchase-totals > div { align-items:center }
+  .phone-cart .purchase-totals select { width:auto; padding:0; border:none; background:#000; margin-left:-3px }
+  .phone-cart .purchase-totals > div:last-child { border:0; color:white; padding-top:6px; font-size:17px }
+  .phone-cart .primary { width:100%; min-height:58px; font-size:17px; font-weight:400 }
+
+  .phone-back:has([aria-pressed]) { position:sticky; top:0; z-index:4; border-bottom:0 }
+  .phone-back button[aria-pressed] svg { width:28px; height:28px; padding:6px; background:#161616 }
+  .phone-back button[aria-pressed=true] svg { background:#e23630 }
+  .pd-view .pd-gallery > :is(img,video) { height:min(120vw,560px,50svh - 44px); max-height:none }
+  .pd-view .pd-info h1 { font-size:21px }
+  .pd-view .pd-price { font-size:18px }
+  .phone-buy {
+    position:fixed; inset:auto 0 0; z-index:4; display:grid; grid-template-columns:1fr 1fr;
+    gap:0 8px; padding:8px 16px env(safe-area-inset-bottom); border-top:1px solid #292929; background:#000;
+  }
+  .phone-buy button { min-height:48px; padding-inline:6px }
+  .phone-buy button:last-child { grid-column:1/-1; text-decoration:underline; min-height:44px }
+  body:has(.phone-buy) { --bar:calc(102px + env(safe-area-inset-bottom)) }
+}

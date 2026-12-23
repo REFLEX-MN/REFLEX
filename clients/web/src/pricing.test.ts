@@ -1,0 +1,27 @@
+import { expect, test } from "vitest";
+import { ProductSchema } from "@reflex/contracts";
+import { mobileQuote } from "./pricing";
+
+const item = ProductSchema.parse({
+  id:"shirt", name:"Цамц", status:"active", price:100000, salePrice:80000,
+  sizes:["M"], stock:{M:2}, colors:["Хар","Цагаан"],
+  createdAt:"2026-01-01T00:00:00Z", updatedAt:"2026-01-01T00:00:00Z",
+});
+const line = {productId:item.id, quantity:1, size:"M", color:"Хар"};
+
+test("mobile checkout prices delivery and pickup using the current sale", () => {
+  const items = [line,{...line,color:"Цагаан"}];
+  expect(mobileQuote([item],{items,deliveryOption:"delivery"})).toMatchObject({
+    subtotal:160000,deliveryFee:6000,total:166000,
+  });
+  const expired = {...item, saleEndsAt:"2026-01-01T00:00:00Z"};
+  expect(mobileQuote([expired],{items,deliveryOption:"pickup"})).toMatchObject({
+    subtotal:200000,deliveryFee:0,total:200000,
+  });
+});
+
+test("mobile checkout rejects excess shared stock and unsupported coupons", () => {
+  const items = [line,{...line,color:"Цагаан",quantity:2}];
+  expect(() => mobileQuote([item],{items,deliveryOption:"delivery"})).toThrow(/үлдэгдэл/);
+  expect(() => mobileQuote([item],{items:[line],deliveryOption:"pickup",couponIds:["promo"]})).toThrow(/Купон/);
+});
