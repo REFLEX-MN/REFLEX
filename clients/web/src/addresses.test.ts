@@ -10,3 +10,15 @@ test("address edits keep Android recipients by ID and reject concurrent changes"
   expect(() => mergeStoredAddresses([{...raw[0],phone:"99112233"},raw[1]],[a,b],[b])).toThrow(AddressConflict);
   expect(() => mergeStoredAddresses([raw[1]],[a,b],[a,b])).toThrow(AddressConflict);
 });
+
+test("mobile whitespace and numeric strings match the profile API without hiding real edits", () => {
+  const a = {id:"a",city:"Улаанбаатар",district:"Дүүрэг",districtId:1,khoroo:"1",horooId:12,
+    building:"12-р байр",apartment:"8",phone:"99112233",notes:"Жишээ",isDefault:true};
+  const raw = [{...a,id:" a ",building:"12-р байр ",apartment:8,phone:" 99112233",notes:"Жишээ ",
+    districtId:"1",horooId:"12",isDefault:"true",fullName:"Recipient"}];
+  expect(mergeStoredAddresses(raw,[a],[])).toEqual([]);
+  expect(mergeStoredAddresses(raw,[a],[{...a,building:"2"}])).toMatchObject([
+    {id:"a",building:"2",fullName:"Recipient",addressLine:"2, 8"},
+  ]);
+  expect(() => mergeStoredAddresses(raw,[{...a,building:"Other"}],[a])).toThrow(AddressConflict);
+});

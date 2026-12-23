@@ -19,14 +19,29 @@ export function checkAddresses(current:Address[], expected:Address[]) {
   })) throw new AddressConflict();
 }
 
+// Match mapAddress in the mobile API before comparing a Firestore snapshot
+// with the profile. Android may persist padding or numeric IDs as text.
+function profileAddress(raw:Record<string,unknown>, fallbackId?:string) {
+  const text = (v:unknown) => typeof v === "string" ? v.trim()
+    : typeof v === "number" || typeof v === "boolean" ? String(v) : "";
+  const areaId = (v:unknown) => typeof v === "string" ? Number(v) : v ?? null;
+  return AddressSchema.parse({
+    id:text(raw.id) || fallbackId, city:text(raw.city) || "Улаанбаатар",
+    district:text(raw.district), districtId:areaId(raw.districtId),
+    khoroo:text(raw.khoroo), horooId:areaId(raw.horooId),
+    building:text(raw.building), apartment:text(raw.apartment),
+    phone:raw.phone ? text(raw.phone) : null, notes:raw.notes ? text(raw.notes) : null,
+    isDefault:raw.isDefault === true || (typeof raw.isDefault === "string" &&
+      ["true","1","yes","on"].includes(raw.isDefault.trim().toLowerCase())),
+  });
+}
+
 // The profile API omits Android's fullName and other mobile-only fields.
 // Read and merge the raw entries in the same Firestore transaction as the write.
 export function mergeStoredAddresses(raw:unknown, expected:Address[], next:Address[]) {
   const stored = z.array(z.record(z.string(),z.unknown())).parse(raw ?? []);
-  const current = stored.map((entry,i) => AddressSchema.parse({
-    ...entry,id:entry.id || expected[i]?.id,city:entry.city || "Улаанбаатар",
-    phone:entry.phone || null,notes:entry.notes || null,
-  }));
+  if (stored.length !== expected.length) throw new AddressConflict();
+  const current = stored.map((entry,i) => profileAddress(entry,expected[i].id));
   checkAddresses(current,expected);
   const originals = new Map(current.map((a,i) => [a.id,stored[i]]));
   if (originals.size !== current.length) throw new AddressConflict();
