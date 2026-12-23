@@ -143,7 +143,7 @@ export async function listOrders(config: Config): Promise<{ list: Record<string,
     if (!config.storeId) badRequest("boxfox_store_required", "Confirm the Boxfox store ID before syncing orders");
     // The merchant portal splits new orders and deliveries. Read in this order so a
     // dispatch between requests cannot disappear from the retry check.
-    const matches = new Map<string, { sid: string; remoteId: string; status: string }>();
+    const matches = new Map<string, { sid: string; remoteId: string; status: string; ambiguous?: boolean }>();
     for (const path of ["/orders", "/orders?notCreated=1"]) {
         const parsed = ordersSchema.safeParse(await api(config, path));
         if (!parsed.success) conflict("boxfox_orders_invalid", "Invalid Boxfox order list");
@@ -153,7 +153,11 @@ export async function listOrders(config: Config): Promise<{ list: Record<string,
             if (!remoteId) continue;
             const sid = orderRef + row.id;
             const existing = matches.get(remoteId);
-            if (existing && existing.sid !== sid) conflict("boxfox_duplicate_order", "Multiple Boxfox deliveries for one order");
+            if (existing && existing.sid !== sid) {
+                existing.ambiguous = true;
+                continue;
+            }
+            if (existing?.ambiguous) continue;
             matches.set(remoteId, { sid, remoteId, status: row.status });
         }
     }

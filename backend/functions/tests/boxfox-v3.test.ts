@@ -103,6 +103,22 @@ describe("Boxfox 3.0", () => {
         await expect(provider.listBoxfoxOrders()).rejects.toMatchObject({ code: "boxfox_store_mismatch" });
     });
 
+    it("isolates conflicting deliveries to the affected REFLEX order", async () => {
+        login();
+        const first = { id: "a", storeId: "store-a", comment: "[REFLEX_ORDER_ID:ref-1]", status: "CREATED" };
+        fetchMock.mockResolvedValueOnce(Response.json([first, { ...first, id: "b", comment: "[REFLEX_ORDER_ID:ref-2]" }]))
+            .mockResolvedValueOnce(Response.json([{ ...first, id: "c" }]));
+        const { list } = await provider.listBoxfoxOrders();
+        expect(list).toMatchObject([{ remoteId: "ref-1", ambiguous: true }, { remoteId: "ref-2", sid: "v3:b" }]);
+    });
+
+    it("blocks 3.0 cancellation and regional IDs on legacy rollback", async () => {
+        vi.stubEnv("BOXFOX_API_VERSION", "1");
+        await expect(provider.deleteBoxfoxOrder("v3:abc")).rejects.toMatchObject({ code: "boxfox_order_invalid" });
+        await expect(provider.createBoxfoxOrder({ ...input, horooId: 10001 })).rejects.toMatchObject({ code: "boxfox_area_invalid" });
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it("does not mark a create as sent without a provider order ID", async () => {
         login();
         fetchMock.mockResolvedValueOnce(Response.json(addresses))

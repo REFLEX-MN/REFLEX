@@ -3838,6 +3838,26 @@ async function sendOrderToBoxfox(orderId: string, order: Order, attemptNumber: n
     const existingRemoteOrder = attemptNumber > 1
         ? (await listBoxfoxOrders()).list?.find((row) => extractOrderIdFromBoxfoxRow(row) === order.id)
         : undefined;
+    if (existingRemoteOrder?.ambiguous) {
+        conflict("boxfox_duplicate_order", "Multiple Boxfox deliveries for this order");
+    }
+    if (existingRemoteOrder && asString(existingRemoteOrder.sid).startsWith("v3:")) {
+        const status = normalizeBoxfoxDeliveryStatus(existingRemoteOrder.status);
+        if (status !== "sent" && status !== "delivered") {
+            // A remote ID proves the create succeeded, not that the courier dispatched it.
+            const deliveryJob = {
+                provider: "boxfox", externalId: asString(existingRemoteOrder.sid), attempts: attemptNumber,
+                status: status === "cancelled" ? "cancelled" : "failed_terminal",
+                lastError: "Boxfox delivery requires manual review",
+                handoff: { ...handoff, status: "issue" },
+                nextRetryAt: null, processingLeaseUntil: null, updatedAt: serverTimestamp(),
+            };
+            await persistDeliveryJob(orderId, deliveryJob);
+            await db.collection(COLLECTIONS.orders).doc(orderId).set({ deliveryJob }, { merge: true });
+            await writeOrderEvent(orderId, "delivery_job_failed", { status: deliveryJob.status, attempts: attemptNumber });
+            return false;
+        }
+    }
     const result = existingRemoteOrder
         ? {
             sid: asString(existingRemoteOrder.sid),
@@ -3881,6 +3901,7 @@ async function sendOrderToBoxfox(orderId: string, order: Order, attemptNumber: n
     await db.collection(COLLECTIONS.orders).doc(orderId).set({ deliveryJob }, { merge: true });
     await writeOrderEvent(orderId, "delivery_job_sent", { externalId: deliveryJob.externalId, attempts: attemptNumber });
     await autoAdvanceOrderFromDeliveryProgress(order, "sent", "boxfox_dispatched");
+    return true;
 }
 
 async function failBoxfoxOrderSync(order: Order, attemptNumber: number, error: unknown) {
@@ -4698,17 +4719,20 @@ async function cancelOrderDelivery(orderId: string, deliveryJob: Record<string, 
             updatedAt: new Date().toISOString(),
         }
         : null;
-    try {
-        const externalId = asString(deliveryJob.externalId);
-        if (externalId && currentBoxfoxConfig().enabled) {
-            await deleteBoxfoxOrder(externalId);
+    const externalId = asString(deliveryJob.externalId);
+    let pending = deliveryJob.status === "sent" && !externalId;
+    if (externalId && deliveryJob.status !== "cancelled") {
+        try {
+            pending = !currentBoxfoxConfig().enabled || !(await deleteBoxfoxOrder(externalId)).deleted;
+        } catch {
+            pending = true;
         }
-    } catch (error) {
-        logger.warn("delivery.cancellation_failed", { orderId, error });
     }
+    if (pending) logger.warn("delivery.cancellation_failed", { orderId });
     const cancelledJob = {
         ...deliveryJob,
-        status: "cancelled",
+        status: pending ? "failed_terminal" : "cancelled",
+        lastError: pending ? "Boxfox cancellation unconfirmed. Check the delivery with the courier." : null,
         nextRetryAt: null,
         processingLeaseUntil: null,
         handoff: cancelledHandoff,
@@ -8559,7 +8583,6 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 );
                 const jobPatch = {
                     status: deliveryStatus,
-                    externalId: asString(body.sid || body.externalId),
                     attempts: asNumber(body.attempts, 1),
                     lastError: body.lastError ? asString(body.lastError) : null,
                     nextRetryAt: null,
@@ -8575,18 +8598,23 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                     if (!current.exists || asString(current.get("status")) === "cancelled") {
                         return false;
                     }
+                    // A status callback cannot replace a verified cancellation handle.
+                    const stored = [existingJob.get("externalId"), current.get("deliveryJob")?.externalId]
+                        .map(value => asString(value)).filter(Boolean);
+                    const externalId = stored.find(id => id.startsWith("v3:")) || stored[0] || asString(body.sid || body.externalId);
                     transaction.set(ref, {
-                        deliveryJob: { provider: "boxfox", ...jobPatch, updatedAt: serverTimestamp() },
+                        deliveryJob: { provider: "boxfox", ...jobPatch, externalId, updatedAt: serverTimestamp() },
                         updatedAt: serverTimestamp(),
                     }, { merge: true });
                     transaction.set(jobRef, {
                         orderId: remoteId,
                         provider: "boxfox",
                         ...jobPatch,
+                        externalId,
                         createdAt: existingJob.exists ? existingJob.get("createdAt") || serverTimestamp() : serverTimestamp(),
                         updatedAt: serverTimestamp(),
                     }, { merge: true });
-                    return true;
+                    return { externalId };
                 });
                 if (!applied) {
                     const status = "ignored";
@@ -8604,7 +8632,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 }
                 await writeOrderEvent(remoteId, "delivery_status_webhook", {
                     status: deliveryStatus,
-                    externalId: asString(body.sid || body.externalId),
+                    externalId: applied.externalId,
                 });
                 await autoAdvanceOrderFromDeliveryProgress(order, deliveryStatus, "boxfox_webhook");
             }
@@ -8834,7 +8862,7 @@ export async function syncBoxfoxDeliveryStatuses() {
     let updated = 0;
     for (const doc of jobs.docs) {
         const match = list.find((entry) => extractOrderIdFromBoxfoxRow(entry) === doc.id);
-        if (!match) continue;
+        if (!match || match.ambiguous) continue;
         const status = normalizeBoxfoxDeliveryStatus(match.status || match.statName || match.state);
         const orderSnapshot = await db.collection(COLLECTIONS.orders).doc(doc.id).get();
         const order = orderSnapshot.exists
@@ -8967,8 +8995,7 @@ export async function retryFailedBoxfoxDeliveries() {
 
         const attemptNumber = asNumber(doc.get("attempts"), 0) + 1;
         try {
-            await sendOrderToBoxfox(order.id, order, attemptNumber);
-            recovered += 1;
+            if (await sendOrderToBoxfox(order.id, order, attemptNumber)) recovered += 1;
         } catch (error) {
             await failBoxfoxOrderSync(order, attemptNumber, error);
         }

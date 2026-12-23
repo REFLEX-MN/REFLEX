@@ -213,7 +213,7 @@ describe("Boxfox webhook", () => {
         expect(Array.from(docs.values()).some((entry) => entry.type === "delivery_status_webhook")).toBe(false);
     });
 
-    it("does not advance an order that an admin cancelled while the delivery webhook was processing", async () => {
+    function seedShippedOrder() {
         docs.set("orders/order_1", {
             id: "order_1",
             userId: "customer_1",
@@ -232,6 +232,23 @@ describe("Boxfox webhook", () => {
             createdAt: "2025-01-01T00:00:00.000Z",
             updatedAt: "2025-01-01T00:00:00.000Z",
         });
+    }
+
+    it.each([undefined, "abc"])("preserves a verified 3.0 handle when the callback sends %s", async sid => {
+        seedShippedOrder();
+        docs.set("deliveryJobs/order_1", { externalId: "v3:abc" });
+        const response = await app.inject({
+            method: "POST", url: "/v1/webhooks/boxfox",
+            headers: { "x-webhook-secret": "boxfox-test-secret" },
+            payload: { remoteId: "order_1", status: "OUT_FOR_DELIVERY", sid },
+        });
+        expect(response.statusCode).toBe(200);
+        expect(docs.get("orders/order_1")).toMatchObject({ deliveryJob: { externalId: "v3:abc" } });
+        expect(docs.get("deliveryJobs/order_1")).toMatchObject({ status: "sent", externalId: "v3:abc" });
+    });
+
+    it("does not advance an order that an admin cancelled while the delivery webhook was processing", async () => {
+        seedShippedOrder();
         beforeNextTransaction = () => {
             docs.set("orders/order_1", { ...docs.get("orders/order_1"), status: "cancelled" });
         };

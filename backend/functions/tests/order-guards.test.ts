@@ -2438,6 +2438,49 @@ describe("order and bootstrap guards", () => {
         });
     });
 
+    it("does not advance a paid order when retry finds a returned delivery", async () => {
+        vi.stubEnv("BOXFOX_ENABLED", "true");
+        const provider = await import("../src/lib/providers/boxfox");
+        const lookup = vi.spyOn(provider, "listBoxfoxOrders").mockResolvedValue({
+            list: [{ remoteId: "returned", sid: "v3:old", status: "RETURNED" }],
+        });
+        try {
+            seedReleaseOrder("returned", {
+                deliveryOption: "delivery",
+                deliveryAddress: { horooId: 42, building: "A", apartment: "B", district: "Test", khoroo: "1", id: "test" },
+            });
+            setStoredDoc("deliveryJobs", "returned", { provider: "boxfox", status: "queued", attempts: 1 });
+            const { retryFailedBoxfoxDeliveries } = await import("../src/routes");
+            expect((await retryFailedBoxfoxDeliveries()).recovered).toBe(0);
+            expect(getStoredDoc("deliveryJobs", "returned")?.data).toMatchObject({ status: "failed_terminal", externalId: "v3:old" });
+            expect(getStoredDoc("orders", "returned")?.data.status).toBe("confirmed");
+        } finally {
+            lookup.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("keeps a failed courier cancellation visible on both job copies after cutover", async () => {
+        vi.stubEnv("BOXFOX_ENABLED", "true");
+        vi.stubEnv("BOXFOX_API_VERSION", "3");
+        try {
+            const job = { provider: "boxfox", status: "sent", externalId: "legacy", attempts: 1 };
+            seedReleaseOrder("cancel_legacy", { deliveryOption: "delivery", deliveryJob: job, paymentStatus: "pending" });
+            setStoredDoc("deliveryJobs", "cancel_legacy", job);
+            const response = await app.inject({
+                method: "PATCH", url: "/v1/admin/orders/cancel_legacy/status",
+                headers: { authorization: "Bearer admin-token", "idempotency-key": "legacy-cancel" },
+                payload: { status: "cancelled" },
+            });
+            expect(response.statusCode).toBe(200);
+            const unresolved = { status: "failed_terminal", externalId: "legacy", lastError: expect.stringContaining("unconfirmed") };
+            expect(getStoredDoc("deliveryJobs", "cancel_legacy")?.data).toMatchObject(unresolved);
+            expect(getStoredDoc("orders", "cancel_legacy")?.data.deliveryJob).toMatchObject(unresolved);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("returns reserved stock when an order is cancelled", async () => {
         setStoredDoc("products", "product_1", {
             id: "product_1",

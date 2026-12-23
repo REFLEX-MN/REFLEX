@@ -121,6 +121,7 @@ export type BoxfoxOrderInput = {
 export async function createBoxfoxOrder(input: BoxfoxOrderInput): Promise<{ id?: number; sid?: string }> {
     const config = getBoxfoxConfig();
     if (config.useV3) return v3.createOrder(config, input);
+    if (input.horooId >= 10_000) badRequest("boxfox_area_invalid", "Address requires Boxfox 3.0");
     return authedBoxfoxRequest<{ id?: number; sid?: string }>("/order_create", {
         method: "POST",
         body: JSON.stringify(input),
@@ -130,6 +131,7 @@ export async function createBoxfoxOrder(input: BoxfoxOrderInput): Promise<{ id?:
 export async function deleteBoxfoxOrder(sid: string) {
     const config = getBoxfoxConfig();
     if (config.useV3) return v3.deleteOrder(config, sid);
+    if (sid.startsWith("v3:")) badRequest("boxfox_order_invalid", "Cancellation requires Boxfox 3.0");
     return authedBoxfoxRequest<{ deleted?: boolean }>("/order_delete", {
         method: "POST",
         body: JSON.stringify({ sid }),
