@@ -1,3 +1,4 @@
+import { checkAddresses } from "./addresses";
 import type {
   Coupon, NotificationPreference, NotificationRecord, Order, OrderItem,
   OrderQuoteResponse, ProductReview, UserProfile,
@@ -101,7 +102,10 @@ function calculate(catalog: Catalog, account: Account, request: Checkout) {
 
 export function createDemoApi(catalog: Catalog): StoreApi {
   const watchers = new Set<(uid: string | null) => void>();
-  const uid = () => localStorage.getItem(sessionKey);
+  function uid() {
+    try { return localStorage.getItem(sessionKey); }
+    catch { return null; }
+  }
   const broadcast = () => watchers.forEach(fn => fn(uid()));
   const save = (account: Account) =>
     localStorage.setItem(sessionKey + "." + account.profile.id, JSON.stringify(account));
@@ -158,8 +162,9 @@ export function createDemoApi(catalog: Catalog): StoreApi {
     catalog: async () => catalog,
     profile: async () => load().profile,
     updateProfile: async data => change(a => Object.assign(a.profile, data, { updatedAt: timestamp() })),
-    addresses: async (addresses,owner) => change(a => {
+    addresses: async (addresses,owner,expected) => change(a => {
       if (a.profile.id !== owner) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+      checkAddresses(a.profile.addresses,expected);
       if (addresses.length > 10) throw Error("10 хүртэл хаяг хадгалах боломжтой.");
       a.profile.addresses = addresses;
       a.profile.updatedAt = timestamp();

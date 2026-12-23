@@ -3,9 +3,11 @@ import { z } from "zod";
 import type { Line } from "./types";
 
 const receipt = z.object({id:z.string(), items:CheckoutItemRequestSchema.array(), createdAt:z.string()});
+const tracking = z.object({token:z.string(),items:CheckoutItemRequestSchema.array()});
 const saved = z.object({
   cart: CheckoutItemRequestSchema.array(), favorites: z.string().array(),
-  submitting: z.object({token:z.string(), started:z.number(), original:CheckoutItemRequestSchema.array(), items:CheckoutItemRequestSchema.array()}).optional(),
+  preparing: tracking.optional(),
+  submitting: tracking.optional(),
   // Older storefront builds stored a single receipt.
   pending: z.union([receipt.array(),receipt.transform(value => [value])]).optional(),
 });
@@ -23,17 +25,16 @@ export function changeCart(basket:Basket, cart:Line[]): Basket {
   });
   const pending = basket.pending?.map(order => ({...order,items:retained(order.items)})).filter(order => order.items.length);
   const submitting = basket.submitting && {...basket.submitting,items:retained(basket.submitting.items)};
-  return {...basket,cart,submitting,pending};
+  const preparing = basket.preparing && {...basket.preparing,items:retained(basket.preparing.items)};
+  return {...basket,cart,submitting,preparing,pending};
 }
 
-// A lost response leaves no server order ID. Never infer consent to deduct
-// from matching products alone. Only offer explicit cleanup on a matching receipt.
-export function matchesSubmission(basket:Basket, order:Order) {
-  const attempt = basket.submitting;
-  if (!attempt || basket.pending?.length || !attempt.items.length || order.paymentStatus !== "paid") return false;
-  const elapsed = Date.parse(order.createdAt) - attempt.started;
-  return elapsed >= -60000 && elapsed <= 15 * 60000 && attempt.original.length === order.items.length &&
-    attempt.original.every(line => order.items.some(item => sameVariant(line,item) && item.quantity === line.quantity));
+// Preserve edits to the previous attempt until we know whether this is a replay.
+export function trackCheckout(basket:Basket, key:string): Basket {
+  if (!basket.preparing) throw Error("Захиалгыг дахин шалгана уу.");
+  const submitting = basket.submitting?.token === key
+    ? basket.submitting : {token:key,items:basket.preparing.items};
+  return {...basket,preparing:undefined,submitting};
 }
 
 export function attachReceipt(basket:Basket, order:Pick<Order,"id"|"createdAt">): Basket {
@@ -56,7 +57,8 @@ export function settleBasket(basket:Basket, id:string, paid:boolean): Basket {
   const pending = basket.pending?.filter(order => order.id !== id)
     .map(order => ({...order,items:remaining(order.items)})).filter(order => order.items.length);
   const submitting = basket.submitting && {...basket.submitting,items:remaining(basket.submitting.items)};
-  return {...basket,cart:remaining(basket.cart),pending,submitting};
+  const preparing = basket.preparing && {...basket.preparing,items:remaining(basket.preparing.items)};
+  return {...basket,cart:remaining(basket.cart),pending,submitting,preparing};
 }
 
 export function mergeLines(cart: Line[], item: Line) {

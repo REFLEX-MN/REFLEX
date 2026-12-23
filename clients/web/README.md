@@ -35,6 +35,10 @@ Copy `clients/web/.env.example` to `clients/web/.env.local`. Set the mode to `co
 
 Firebase Hosting exposes the public project settings in `/__/firebase/init.json`. Set the API key, auth domain and project ID. App Check also needs the registered web app ID.
 
+Address edits use an owner-authenticated Firestore transaction on the same user document as Android. The web client preserves mobile-only recipient fields and rejects stale edits. The Firebase project must match the API and allow the owner reads and updates defined in the repository's Firestore rules.
+
+After a lost checkout response, retry the unchanged basket in the same tab to recover the invoice with its original key. Opening an order from the order list alone never associates it with a basket by product similarity.
+
 Choose the checkout mode to match the API deployment.
 
 - `VITE_CHECKOUT_MODE=quote` uses server quotes and coupons.

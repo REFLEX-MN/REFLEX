@@ -134,9 +134,7 @@ function Addresses({ user }: { user: UserProfile }) {
     <fieldset disabled={save.isPending}>
       {editing ? <AddressForm initial={editing === "new" ? undefined : editing}
         onCancel={() => { setEditing(null); save.reset(); }}
-        onSave={address => save.mutate(editing === "new"
-          ? [...addresses, address]
-          : addresses.map(item => item.id === address.id ? address : item))} />
+        onSave={(_,next) => save.mutate(next)} />
         : <>
           {!addresses.length && <p className="muted">Хадгалсан хаяг алга.</p>}
           {addresses.map(address => <div className="customer-row" key={address.id}>

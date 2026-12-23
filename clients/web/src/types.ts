@@ -24,7 +24,7 @@ export interface StoreApi {
   similar?: (id: string) => Promise<string[]>;
   profile: () => Promise<UserProfile>;
   updateProfile: (data: Pick<UserProfile,"fullName" | "email">) => Promise<UserProfile>;
-  addresses: (addresses: Address[], uid:string) => Promise<Address[]>;
+  addresses: (addresses: Address[], uid:string, expected:Address[]) => Promise<Address[]>;
   geo: () => Promise<BoxfoxGeoMetadata>;
   coupons: () => Promise<Coupon[]>;
   claim: (id: string) => Promise<Coupon>;

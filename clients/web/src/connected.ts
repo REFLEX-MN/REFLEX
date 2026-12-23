@@ -1,8 +1,9 @@
+import { mergeStoredAddresses } from "./addresses";
 import { initializeApp } from "firebase/app";
 import { getAuth, onAuthStateChanged, RecaptchaVerifier, signInWithPhoneNumber, signOut } from "firebase/auth";
 import { getToken, initializeAppCheck, ReCaptchaV3Provider } from "firebase/app-check";
 import {
-  AddressSchema, CatalogHomeResponseSchema, ProductSchema, ProductReviewSchema, CouponSchema,
+  UpdateAddressesRequestSchema, CatalogHomeResponseSchema, ProductSchema, ProductReviewSchema, CouponSchema,
   UserProfileSchema, NotificationPreferenceSchema, NotificationRecordSchema, BoxfoxGeoMetadataSchema,
   OrderQuoteResponseSchema, OrderSchema,
 } from "@reflex/contracts";
@@ -103,7 +104,21 @@ export function connected(): StoreApi {
       z.object({id:z.string()}).array())).map(p => p.id),
     profile: async () => (await request("session/bootstrap", z.object({profile: UserProfileSchema}), "POST")).profile,
     updateProfile: data => request("me", UserProfileSchema, "PUT", data),
-    addresses: (addresses,uid) => request("me/addresses", AddressSchema.array(), "PUT", {addresses}, undefined, uid),
+    async addresses(addresses,uid,expected) {
+      const owner = auth.currentUser;
+      if (owner?.uid !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+      const next = UpdateAddressesRequestSchema.parse({addresses}).addresses;
+      const {getFirestore,doc,runTransaction,serverTimestamp} = await import("firebase/firestore/lite");
+      const db = getFirestore(app);
+      const ref = doc(db,"users",uid);
+      await runTransaction(db,async transaction => {
+        const snapshot = await transaction.get(ref);
+        if (auth.currentUser !== owner) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+        const merged = mergeStoredAddresses(snapshot.get("addresses"),expected,next);
+        transaction.update(ref,{addresses:merged,updatedAt:serverTimestamp()});
+      });
+      return next;
+    },
     geo: () => request("delivery/metadata/boxfox", BoxfoxGeoMetadataSchema),
     coupons: async () => mobile ? [] : request("coupons", CouponSchema.array()),
     claim: coupon => request("coupons/" + id(coupon) + "/claim", CouponSchema, "POST"),

@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { QueryClient, QueryClientProvider, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Heart, Search, ShoppingBag, UserRound } from "lucide-react";
 import { StoreContext, useStore, type Store } from "./store";
-import type { Address } from "@reflex/contracts";
+import { AddressConflict } from "./addresses";
 import type { StoreApi } from "./types";
 import { Account, LoginForm } from "./Account";
 import { Cart, CheckoutPage, Orders, OrderDetail } from "./Purchase";
 import { Coupons, Favorites, Home, Shop } from "./Catalog";
 import { ProductDetail } from "./ProductDetail";
 import { RequestError } from "./requestError";
-import { attachReceipt, cartLimit, changeCart, importGuest, matchesSubmission, mergeLines, readBasket, settleBasket } from "./basket";
+import { attachReceipt, cartLimit, changeCart, importGuest, mergeLines, readBasket, settleBasket, trackCheckout } from "./basket";
 import { MobileHome, MobileShop, MobileSearch, MobileTabs, MobileHeader, usePhone } from "./Mobile";
 import { stock } from "./pricing";
 
@@ -64,21 +64,21 @@ type SessionProps = {
   pendingCoupon: React.RefObject<string | null>;
 };
 
-// Legacy records get a fresh ID on read. Formatted text is derived by the API.
-function addressValues(addresses:Address[]) {
-  return JSON.stringify(addresses.map(a => [a.city,a.district,a.districtId,a.khoroo,a.horooId,
-    a.building,a.apartment,a.phone,a.notes,a.isDefault]));
-}
-
 function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionProps) {
   const phone = usePhone();
   const client = useQueryClient();
   const [basket, setBasket] = useState(() => readBasket(storageKey));
   const latestBasket = useRef(basket);
+  const active = useRef(true);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const [signIn, showSignIn] = useState(false);
   const [message, notify] = useState("");
   const {pathname} = useLocation();
   const save = useCallback((next: typeof basket) => {
+    if (!active.current) return;
     latestBasket.current = next;
     setBasket(next);
     try { localStorage.setItem(storageKey, JSON.stringify(next)); }
@@ -151,38 +151,25 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
     saveAddresses:async addresses => {
       if (!uid || !profile.data) throw Error("Нэвтэрнэ үү.");
       const key = ["profile",uid];
-      // Both editors replace a whole list. Check for a concurrent edit under a
-      // cross-tab lock before sending it, then retain the acknowledged response.
-      await navigator.locks.request(storageKey + ":addresses", async () => {
-        const current = await api.profile();
-        if (current.id !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+      const original = profile.data;
+      const write = () => api.addresses(addresses,uid,original.addresses);
+      try {
+        const saved = api.demo ? await navigator.locks.request(storageKey + ":addresses",write) : await write();
         await client.cancelQueries({queryKey:key});
-        if (addressValues(current.addresses) !== addressValues(profile.data.addresses)) {
-          client.setQueryData(key,current);
-          throw Error("Хаяг өөрчлөгдсөн байна. Шинэ жагсаалтыг шалгаад дахин оролдоно уу.");
-        }
-        const saved = await api.addresses(addresses,uid);
-        await client.cancelQueries({queryKey:key});
-        client.setQueryData(key,{...current,addresses:saved});
-      });
+        client.setQueryData(key,{...original,addresses:saved});
+      } catch (error) {
+        if (error instanceof AddressConflict) await client.invalidateQueries({queryKey:key});
+        throw error;
+      }
       void client.invalidateQueries({queryKey:key});
     },
     setCart:cart => save(changeCart(basket,cart)),
-    beginCheckout:async items => {
+    beginCheckout:async (data,direct) => {
+      const items = direct ? null : data.items;
       const current = latestBasket.current;
-      if (!items) {
-        // A rejected direct purchase must not discard a cart checkout in flight.
-        return async () => {
-          const latest = latestBasket.current;
-          if (latest.submitting && latest.submitting.token === current.submitting?.token) {
-            save({...latest,submitting:undefined});
-          }
-        };
-      }
       const token = crypto.randomUUID();
-      // Start tracking before the fingerprint or any network request. Removed
-      // units must stay removed from this attempt even when re-added later.
-      save({...current,submitting:{token,started:Date.now(),original:items,items}});
+      // Follow edits during preflight without resetting a previous retry key.
+      if (items) save({...current,preparing:{token,items}});
       const checkEarlier = async (replacementId?:string) => {
         for (const receipt of current.pending ?? []) {
           if (receipt.id === replacementId) continue;
@@ -192,20 +179,28 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
           if (earlier.paymentStatus === "paid") throw new RequestError("earlier_order_paid",earlier.id);
         }
       };
-      await checkEarlier();
-      return async order => {
+      if (items) await checkEarlier();
+      // Only the active session may store a retry key. Never persist the address or notes.
+      const bytes = new TextEncoder().encode(JSON.stringify([uid,data,direct]));
+      const signature = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).join(".");
+      if (!active.current) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+      const latest = latestBasket.current;
+      if (items && latest.preparing?.token !== token) throw Error("Захиалгыг дахин шалгана уу.");
+      const previous = sessionStorage.getItem("checkout-key");
+      const key = previous && sessionStorage.getItem("checkout-signature") === signature ? previous : token;
+      sessionStorage.setItem("checkout-key",key);
+      sessionStorage.setItem("checkout-signature",signature);
+      if (items) save(trackCheckout(latest,key));
+      return {key,complete:async order => {
         const latest = latestBasket.current;
-        if (order.userId !== uid || latest.submitting?.token !== token) return;
+        if (!active.current || order.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+        if (!items || latest.submitting?.token !== key) return;
         save(attachReceipt(latest,order));
         // If payment arrived between preflight and invoice creation, do not
         // send the shopper straight to another payment screen.
         await checkEarlier(order.id);
-      };
+      }};
     },
-    recoverCart:order => order.userId === uid && matchesSubmission(basket,order) ? () => {
-      const latest = latestBasket.current;
-      if (matchesSubmission(latest,order)) save(settleBasket(attachReceipt(latest,order),order.id,true));
-    } : undefined,
     toggle:id => {
       const f = basket.favorites;
       save({...basket, favorites:f.includes(id) ? f.filter(i => i !== id) : [...f,id]});

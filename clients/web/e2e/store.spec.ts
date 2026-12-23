@@ -353,3 +353,43 @@ test("payment during replacement checkout keeps the first receipt and stops a se
   await expect(page).toHaveURL(receipt);
   await expect(page.getByText("Туршилтаар төлөх")).toHaveCount(0);
 });
+
+test("a browser blocking storage can still browse as a guest", async ({page}) => {
+  await page.addInitScript(() => {
+    Storage.prototype.getItem = () => { throw new DOMException("Blocked","SecurityError"); };
+  });
+  await page.goto("/shop");
+  await expect(page.getByRole("article").first()).toBeVisible();
+  await page.goto("/product/18");
+  await expect(page.getByText("Сагсанд нэмэх")).toBeEnabled();
+});
+
+test("a deleted address keeps its draft until the shopper explicitly creates a new one", async ({page}) => {
+  await page.goto("/account?tab=addresses");
+  await signIn(page);
+  await page.getByText("Хаяг нэмэх").click();
+  await page.getByLabel("Дүүрэг").selectOption({index:1});
+  await page.getByLabel("Хороо").selectOption({index:1});
+  await page.getByLabel("Байр, гудамж").fill("Анхны хаяг");
+  await page.getByLabel("Тоот").fill("8");
+  await page.getByText("Хаяг хадгалах").click();
+  await page.getByRole("button",{name:"Засах",exact:true}).click();
+  await page.getByLabel("Байр, гудамж").fill("Шинэ байр");
+  const previous = await page.evaluate(() => {
+    const key = "reflex.demo.v1." + localStorage.getItem("reflex.demo.v1");
+    const account = JSON.parse(localStorage.getItem(key)!);
+    const id = account.profile.addresses.pop().id;
+    localStorage.setItem(key,JSON.stringify(account));
+    return id;
+  });
+  await page.getByText("Хаяг хадгалах").click();
+  await expect(page.getByText(/Энэ хаяг устсан/)).toBeVisible();
+  await expect(page.getByLabel("Байр, гудамж")).toHaveValue("Шинэ байр");
+  await expect(page.getByText("Хаяг хадгалах")).toHaveCount(0);
+  await page.getByText("Шинэ хаяг болгон хадгалах").click();
+  await expect(page.getByText(/Шинэ байр/)).toBeVisible();
+  const saved = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("reflex.demo.v1." + localStorage.getItem("reflex.demo.v1"))!).profile.addresses);
+  expect(saved).toHaveLength(1);
+  expect(saved[0].id).not.toBe(previous);
+});

@@ -1,17 +1,21 @@
 import { useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { Address } from "@reflex/contracts";
+import { addressDetails } from "./addresses";
 import { useStore } from "./store";
 import "./account.css";
 
 interface AddressProps {
   initial?: Address;
-  onSave: (address: Address) => void;
+  onSave: (address: Address, addresses: Address[]) => void;
   onCancel: () => void;
 }
 
 export function AddressForm({ initial, onSave, onCancel }: AddressProps) {
   const { api, user } = useStore();
+  const addresses = user?.addresses ?? [];
+  const current = initial && addresses.find(a => a.id === initial.id);
+  const conflict = initial && (!current || addressDetails(current) !== addressDetails(initial));
   const geo = useQuery({ queryKey: ["geo"], queryFn: () => api.geo(), staleTime: 3600000 });
   const [districtId, setDistrictId] = useState(initial?.districtId);
   const [horooId, setHorooId] = useState(initial?.horooId);
@@ -22,10 +26,13 @@ export function AddressForm({ initial, onSave, onCancel }: AddressProps) {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!district || !horoo) return;
+    const copy = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "copy";
+    if (conflict && !copy) return;
+    const target = copy ? undefined : current;
     const data = new FormData(event.currentTarget);
     const field = (key: string) => String(data.get(key) ?? "").trim();
-    onSave({
-      id: initial?.id ?? crypto.randomUUID(),
+    const entry = {
+      id: target?.id ?? crypto.randomUUID(),
       city: "Улаанбаатар",
       district: district.name,
       districtId: district.id,
@@ -35,8 +42,9 @@ export function AddressForm({ initial, onSave, onCancel }: AddressProps) {
       building: field("building"),
       apartment: field("apartment"),
       notes: field("notes") || null,
-      isDefault: initial?.isDefault ?? !user?.addresses.length,
-    });
+      isDefault: target?.isDefault ?? !addresses.length,
+    };
+    onSave(entry,target ? addresses.map(a => a.id === target.id ? entry : a) : [...addresses,entry]);
   }
 
   return <form className="customer-form" onSubmit={submit}>
@@ -75,7 +83,10 @@ export function AddressForm({ initial, onSave, onCancel }: AddressProps) {
       <textarea name="notes" rows={2} defaultValue={initial?.notes ?? ""} />
     </label>
     <div className="customer-actions">
-      <button className="primary" disabled={!horoo}>Хаяг хадгалах</button>
+      {conflict ? <>
+        <p role="alert" className="error">{current ? "Энэ хаяг өөрчлөгдсөн байна." : "Энэ хаяг устсан байна."} Оруулсан мэдээллээ шалгана уу.</p>
+        {addresses.length < 10 && <button className="primary" value="copy" disabled={!horoo}>Шинэ хаяг болгон хадгалах</button>}
+      </> : <button className="primary" disabled={!horoo}>Хаяг хадгалах</button>}
       <button type="button" className="secondary" onClick={onCancel}>Болих</button>
     </div>
   </form>;

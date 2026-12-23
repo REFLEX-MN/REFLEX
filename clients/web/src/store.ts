@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { StoreApi, Line, Catalog } from "./types";
+import type { StoreApi, Line, Catalog, Checkout } from "./types";
 import type { Address, Order, UserProfile, Coupon } from "@reflex/contracts";
 
 export interface Store extends Catalog {
@@ -11,8 +11,8 @@ export interface Store extends Catalog {
   cart: Line[];
   setCart: (items: Line[]) => void;
   saveAddresses: (addresses: Address[]) => Promise<void>;
-  beginCheckout: (items:Line[] | null) => Promise<(order:Order) => Promise<void>>;
-  recoverCart: (order:Order) => (() => void) | undefined;
+  beginCheckout: (data:Checkout, direct:boolean) =>
+    Promise<{key:string,complete:(order:Order) => Promise<void>}>;
   add: (line: Line) => boolean;
   favorites: string[];
   toggle: (productId: string) => void;

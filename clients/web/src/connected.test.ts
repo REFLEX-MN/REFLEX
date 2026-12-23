@@ -107,6 +107,6 @@ test("an account switch during checkout cannot authorize the first shopper's ord
   await expect(api.checkout({
     items:[{productId:"jacket",size:"M",quantity:1}],deliveryOption:"pickup",notes:"private",
   }, "key", "previous-shopper")).rejects.toThrow("Нэвтрэлт өөрчлөгдсөн");
-  await expect(api.addresses([], "previous-shopper")).rejects.toThrow("Нэвтрэлт өөрчлөгдсөн");
+  await expect(api.addresses([], "previous-shopper",[])).rejects.toThrow("Нэвтрэлт өөрчлөгдсөн");
   expect(fetch).not.toHaveBeenCalled();
 });

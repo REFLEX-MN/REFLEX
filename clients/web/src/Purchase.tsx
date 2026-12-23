@@ -133,20 +133,6 @@ function addressText(a: Address) {
   return a.formatted || [a.city, a.district, a.khoroo, a.building, a.apartment].join(", ");
 }
 
-// Keep the same key after a network failure, even if the shopper refreshes.
-// Store only the request fingerprint, never the address or notes.
-async function checkoutKey(userId: string, request: Checkout, direct:boolean) {
-  const bytes = new TextEncoder().encode(JSON.stringify([userId, request, direct]));
-  const hash = await crypto.subtle.digest("SHA-256", bytes);
-  const signature = Array.from(new Uint8Array(hash)).join(".");
-  const key = sessionStorage.getItem("checkout-key");
-  if (key && sessionStorage.getItem("checkout-signature") === signature) return key;
-  const next = crypto.randomUUID();
-  sessionStorage.setItem("checkout-key", next);
-  sessionStorage.setItem("checkout-signature", signature);
-  return next;
-}
-
 export function CheckoutPage() {
   const { user, cart:basket, api, coupons, refresh, beginCheckout, products, saveAddresses } = useStore();
   const {state} = useLocation();
@@ -166,9 +152,8 @@ export function CheckoutPage() {
   const address = addresses.find(a => a.id === selected) ?? addresses.find(a => a.isDefault) ?? addresses[0];
   const delivery = deliveryOption === "delivery";
   const save = useMutation({
-    mutationFn: async (entry: Address) => {
-      const next = addresses.some(a => a.id === entry.id)
-        ? addresses.map(a => a.id === entry.id ? entry : a) : [...addresses,entry];
+    mutationFn: async ({entry,next}: {entry:Address,next:Address[]}) => {
+      if (!editing) setEditing("new");
       await saveAddresses(next);
       setSelected(entry.id);
       setEditing(undefined);
@@ -184,8 +169,7 @@ export function CheckoutPage() {
   });
   const order = useMutation({
     mutationFn: async (data: Checkout) => {
-      const complete = await beginCheckout(direct ? null : data.items);
-      const key = await checkoutKey(user!.id, data, direct);
+      const {key,complete} = await beginCheckout(data,direct);
       const clearAttempt = () => {
         if (sessionStorage.getItem("checkout-key") !== key) return;
         sessionStorage.removeItem("checkout-key");
@@ -228,7 +212,7 @@ export function CheckoutPage() {
         </div>
         <b>{user?.phone}</b>
         {delivery && (editing || !addresses.length ? <>
-          <AddressForm initial={editing === "new" ? undefined : editing} onCancel={() => addresses.length ? setEditing(undefined) : direct ? navigate(-1) : navigate("/cart")} onSave={entry => save.mutate(entry)}/>
+          <AddressForm initial={editing === "new" ? undefined : editing} onCancel={() => addresses.length ? setEditing(undefined) : direct ? navigate(-1) : navigate("/cart")} onSave={(entry,next) => save.mutate({entry,next})}/>
           {save.error && <p className="error">{save.error.message}</p>}
         </> : <>
           {addresses.map(a => <label className="purchase-choice" key={a.id}>
@@ -339,7 +323,7 @@ function PaymentLinks({ order }: { order: Order }) {
 }
 
 export function OrderDetail() {
-  const { api, user, refresh, recoverCart } = useStore();
+  const { api, user, refresh } = useStore();
   const { id = "" } = useParams();
   const client = useQueryClient();
   const key = ["order", user?.id, id];
@@ -376,7 +360,6 @@ export function OrderDetail() {
       <button className="secondary" onClick={() => void query.refetch()}>Дахин оролдох</button></> : "Уншиж байна…"}
     <Link to="/orders">Захиалгууд</Link>
   </section>;
-  const recover = recoverCart(o);
   const waiting = awaiting(o);
   const archive = o.customerArchivedAt ? "unarchive" : "archive";
   const expires = o.paymentSession?.expiresAt;
@@ -388,7 +371,6 @@ export function OrderDetail() {
       <div className="purchase-stack">
         <div>Захиалгын дугаар <b>#{o.id}</b><p className="muted">{date(o.createdAt)}</p></div>
         <div role="status">{payments[o.paymentStatus]} · <b>{money(o.total)}</b></div>
-        {recover && <button className="secondary" onClick={recover}>Төлсөн барааг сагснаас хасах</button>}
         {waiting && <>
           {expires && <p className="muted">Төлөх хугацаа · {date(expires)}</p>}
           {api.demo ? <>
