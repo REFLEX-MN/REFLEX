@@ -147,7 +147,7 @@ class QPayPaymentViewModel @Inject constructor(
         }
 
         foregroundCheckJob = viewModelScope.launch {
-            checkCheckoutStatus(restartPollingOnPending = pollingJob?.isActive != true)
+            checkCheckoutStatus(restartPollingOnPending = true)
         }
     }
 
@@ -168,12 +168,18 @@ class QPayPaymentViewModel @Inject constructor(
             val response = qpayDataSource.getCheckoutStatus(orderId)
             val handled = handleCheckoutStatus(response)
             if (!handled && !_uiState.value.isClosed) {
-                if (_uiState.value.remainingSeconds <= 0) {
+                val session = checkoutSessionStore.pendingSession.value
+                if (!restartPollingOnPending || session == null || session.orderId != orderId ||
+                    remainingSecondsFor(session) <= 0
+                ) {
                     // A local deadline does not prove that the invoice expired.
                     markStatusUnknown()
-                } else if (restartPollingOnPending) {
-                    startPolling()
+                    return
                 }
+                // Cancel stops both jobs. A poll can also fail while the bank check is in flight.
+                if (timerJob?.isActive != true) startTimer(session)
+                if (pollingJob?.isActive != true) startPolling()
+                else _uiState.update { it.copy(isPolling = true) }
             }
         } catch (error: CancellationException) {
             throw error

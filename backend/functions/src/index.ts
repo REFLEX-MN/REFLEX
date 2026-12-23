@@ -103,6 +103,8 @@ const scheduledIo = { region: REGION, cpu: 0.25, concurrency: 1 } as const;
 export const reconcileQPayPayments = onSchedule(
     {
         ...scheduledIo,
+        // Allow slow invoice closures while staying below the four-minute lease.
+        timeoutSeconds: 170,
         schedule: "every 5 minutes",
         timeZone: "Asia/Ulaanbaatar",
         secrets,
