@@ -3904,14 +3904,15 @@ describe("order and bootstrap guards", () => {
         await releaseTransactionCommits();
 
         const response = await patchPromise;
-        expect(response.statusCode).toBe(200);
+        expect(response.statusCode).toBe(409);
+        expect(response.json().code).toBe("payment_status_changed");
         expect(getStoredDoc("orders", "order_1")?.data).toMatchObject({
-            status: "cancelled",
+            status: "pending",
             paymentStatus: "paid",
-            inventoryReserved: false,
+            inventoryReserved: true,
         });
-        // Reserved stock was released exactly once.
-        expect(getStoredDoc("products", "product_1")?.data.stock).toEqual({ M: 2 });
+        // The paid order still owns its reservation.
+        expect(getStoredDoc("products", "product_1")?.data.stock).toEqual({ M: 1 });
     });
 
     it("keeps a concurrently finalized payment when an admin re-stamps a non-cancelled status", async () => {
@@ -4110,6 +4111,33 @@ describe("order and bootstrap guards", () => {
                 status: "cancelled", paymentStatus: "expired", inventoryReserved: false,
             });
             expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 4 });
+        });
+
+        it("requires a refresh if a webhook confirms payment during staff cancellation", async () => {
+            const { orderId, productId, invoiceId } = seedOpenOrder("cancel_webhook");
+            const gate = holdQPayCall("/payment/check");
+            const cancellation = staffCancel(orderId, "cancel-webhook").then((result) => result);
+            await gate.reached;
+            try {
+                markQPayInvoicePaid(25000);
+                const webhook = await app.inject({
+                    method: "POST",
+                    url: "/v1/webhooks/qpay",
+                    headers: { "x-webhook-secret": "qpay-test-secret" },
+                    payload: { orderId, invoice_id: invoiceId },
+                });
+                expect(webhook.statusCode).toBe(200);
+            } finally {
+                gate.release();
+            }
+            const response = await cancellation;
+            expect(response.statusCode).toBe(409);
+            expect(response.json().code).toBe("payment_status_changed");
+            expect(getStoredDoc("orders", orderId)?.data).toMatchObject({
+                status: "confirmed", paymentStatus: "paid", inventoryReserved: true,
+            });
+            expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 3 });
+            expect(deletedQPayInvoiceIds).toEqual([]);
         });
 
         it("sends payment during staff cancellation to refund review once", async () => {

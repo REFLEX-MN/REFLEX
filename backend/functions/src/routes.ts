@@ -7815,6 +7815,11 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 if (body.status === "cancelled" && hasDispatchedInventory(orderData)) {
                     conflict("order_dispatched", "Dispatched goods require a return before cancellation");
                 }
+                // A webhook may have confirmed fulfillment during the provider calls.
+                // Staff must see that payment before cancelling a now-paid order.
+                if (cancellingUnpaidQPay && currentPaymentStatus === "paid" && currentStatus !== "cancelled") {
+                    conflict("payment_status_changed", "Payment was confirmed during cancellation; refresh the order");
+                }
                 if (body.paymentStatus === "paid" && currentPaymentStatus !== "paid") {
                     conflict("payment_status_changed", "Payment changed during the status update; retry after refreshing the order");
                 }
