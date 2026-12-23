@@ -234,6 +234,36 @@ describe("Boxfox webhook", () => {
         });
     }
 
+    async function sendStatus(status: string) {
+        const response = await app.inject({
+            method: "POST", url: "/v1/webhooks/boxfox",
+            headers: { "x-webhook-secret": "boxfox-test-secret" },
+            payload: { remoteId: "order_1", status, sid: "abc" },
+        });
+        expect(response.statusCode).toBe(200);
+    }
+
+    it.each(["RETURNED", "PICKUP_RETURN"])("keeps %s terminal after a late dispatch", async status => {
+        seedShippedOrder();
+        docs.set("orders/order_1", { ...docs.get("orders/order_1"), status: "confirmed" });
+        docs.set("deliveryJobs/order_1", { boxfoxVersion: 3 });
+        await sendStatus(status);
+        await sendStatus("OUT_FOR_DELIVERY");
+        expect(docs.get("deliveryJobs/order_1")).toMatchObject({ status: "failed_terminal", courierReturned: true });
+        expect(docs.get("orders/order_1")).toMatchObject({ status: "confirmed", deliveryJob: { status: "failed_terminal" } });
+    });
+
+    it("records a courier error after dispatch and permits recovery", async () => {
+        seedShippedOrder();
+        docs.set("deliveryJobs/order_1", { status: "sent", externalId: "v3:abc" });
+        await sendStatus("error");
+        const failure = { status: "failed_retryable", handoff: { status: "issue" } };
+        expect(docs.get("deliveryJobs/order_1")).toMatchObject(failure);
+        expect(docs.get("orders/order_1")).toMatchObject({ deliveryJob: failure });
+        await sendStatus("OUT_FOR_DELIVERY");
+        expect(docs.get("deliveryJobs/order_1")).toMatchObject({ status: "sent" });
+    });
+
     it("reads a leading comment marker and replaces a numeric legacy ID with the callback SID", async () => {
         seedShippedOrder();
         docs.set("deliveryJobs/order_1", { externalId: "123" });

@@ -78,6 +78,7 @@ describe("Boxfox 3.0", () => {
         expect(shouldQueueBoxfoxDeliveryJob({ status: "pending", externalId: "v3:abc" })).toBe(false);
         expect(normalizeBoxfoxDeliveryStatus("Delivered successfully")).toBe("delivered");
         expect(normalizeBoxfoxDeliveryStatus("Delivered to customer")).toBe("delivered");
+        expect(normalizeBoxfoxDeliveryStatus("Delivery completed")).toBe("delivered");
         expect(normalizeBoxfoxDeliveryStatus("not delivered")).not.toBe("delivered");
     });
 
@@ -109,6 +110,14 @@ describe("Boxfox 3.0", () => {
         expect(fetchMock).toHaveBeenLastCalledWith(base + "/orders/delete", expect.objectContaining({
             body: JSON.stringify({ ids: ["abc"] }),
         }));
+    });
+
+    it("refuses to delete a delivery already out with the courier", async () => {
+        login();
+        const row = { id: "abc", storeId: "store-a", comment: "[REFLEX_ORDER_ID:ref-1]", status: "OUT_FOR_DELIVERY" };
+        fetchMock.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json([row]));
+        await expect(provider.deleteBoxfoxOrder("v3:abc", input.remoteId)).rejects.toMatchObject({ code: "boxfox_dispatch_unconfirmed" });
+        expect(fetchMock.mock.calls.some(([url]) => url === base + "/orders/delete")).toBe(false);
     });
 
     it("never resolves a callback to an ambiguous store order", async () => {

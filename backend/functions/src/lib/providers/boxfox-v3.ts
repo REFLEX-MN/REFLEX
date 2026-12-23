@@ -197,6 +197,9 @@ export async function deleteOrder(config: Config, sid: string, remoteId: string 
     if (!match || match.ambiguous || typeof match.sid !== "string" || (source === "order" && match.sid !== sid)) {
         conflict("boxfox_order_mismatch", "Cannot verify Boxfox cancellation target");
     }
+    if (match.status !== "CREATED") {
+        conflict("boxfox_dispatch_unconfirmed", "Check dispatch with Boxfox before releasing inventory");
+    }
     const result = await api(config, "/orders/delete", { ids: [match.sid.slice(orderRef.length)] });
     const confirmation = z.object({
         deleted: z.union([z.literal(true), z.literal(1)]).optional(),

@@ -3822,12 +3822,26 @@ function canApplyBoxfoxWebhookToOrder(order: Order) {
 
 const BOXFOX_CANCELLATION_UNCONFIRMED = "Boxfox cancellation unconfirmed. Check the delivery with the courier.";
 
-function wouldRegressBoxfoxProgress(current: unknown, next: unknown) {
+// Keep stock reserved until the owning courier confirms cancellation.
+function needsBoxfoxCancellation(order: FirebaseFirestore.DocumentData) {
+    const job = order.deliveryJob;
+    if (!job || job.status === "cancelled") return false;
+    const id = asString(job.externalId);
+    if (id && id.startsWith("v3:") !== currentBoxfoxConfig().useV3) {
+        conflict("boxfox_version_mismatch", "Cancel through the original Boxfox service before releasing this order");
+    }
+    return true;
+}
+
+function wouldRegressBoxfoxProgress(job: FirebaseFirestore.DocumentSnapshot, next: unknown, source: "local" | "provider") {
+    const current = job.get("status");
+    if (job.get("courierReturned")) return true;
     if (current === next) return false;
     if (current === "delivered" || current === "cancelled") return true;
     if (current === "failed_terminal") return next !== "delivered" && next !== "sent";
-    if (current === "sent" && (next === "pending" || next === "queued" || next === "failed_retryable")) return true;
-    return current === "pending" && (next === "queued" || next === "failed_retryable");
+    if (current === "sent" && next === "pending") return true;
+    if (current !== "pending" && current !== "sent") return false;
+    return next === "queued" || source === "local";
 }
 
 // A worker can finish a provider request after an admin cancels the order.
@@ -3839,7 +3853,7 @@ async function commitBoxfoxWorkerResult(orderId: string, result: Record<string, 
         const [order, job] = await Promise.all([transaction.get(orderRef), transaction.get(jobRef)]);
         if (!order.exists || !job.exists) return false;
         const cancelled = order.get("status") === "cancelled";
-        if (!cancelled && wouldRegressBoxfoxProgress(job.get("status"), result.status)) {
+        if (!cancelled && wouldRegressBoxfoxProgress(job, result.status, source)) {
             // A callback can beat the create response. Keep its progress but prefer the actual order ID.
             if (source === "provider" && result.externalId && (!job.get("externalId") || job.get("callbackOnly"))) {
                 transaction.set(jobRef, { externalId: result.externalId, callbackOnly: false }, { merge: true });
@@ -3848,10 +3862,11 @@ async function commitBoxfoxWorkerResult(orderId: string, result: Record<string, 
             }
             return false;
         }
-        let deliveryJob = result;
+        const stored = asString(job.get("externalId")) || asString(order.get("deliveryJob")?.externalId);
+        // Local errors are built from the pre-request snapshot. A callback may have supplied the ID since then.
+        const externalId = source === "local" ? stored : asString(result.externalId) || stored;
+        let deliveryJob: Record<string, unknown> = { ...result, externalId: externalId || null };
         if (cancelled) {
-            const stored = asString(job.get("externalId")) || asString(order.get("deliveryJob")?.externalId);
-            const externalId = asString(result.externalId) || stored;
             const lateHandle = externalId && externalId !== stored;
             if (!lateHandle && ["failed_terminal", "cancelled"].includes(asString(job.get("status")))) return false;
             const unconfirmed = Boolean(externalId || job.get("v3Submitted"));
@@ -3865,7 +3880,12 @@ async function commitBoxfoxWorkerResult(orderId: string, result: Record<string, 
                 handoff: result.handoff ? { ...result.handoff as object, status: "issue" } : null,
             };
         }
-        transaction.set(jobRef, source === "provider" ? { ...deliveryJob, callbackOnly: false } : deliveryJob, { merge: true });
+        const verified = source === "provider" && result.externalId;
+        transaction.set(jobRef, {
+            ...deliveryJob,
+            ...(verified ? { callbackOnly: false } : {}),
+            ...(source === "provider" && result.status === "failed_terminal" ? { courierReturned: true } : {}),
+        }, { merge: true });
         transaction.set(orderRef, { deliveryJob, updatedAt: serverTimestamp() }, { merge: true });
         return !cancelled;
     });
@@ -3906,7 +3926,7 @@ async function sendOrderToBoxfox(orderId: string, order: Order, attemptNumber: n
         ? normalizeBoxfoxDeliveryStatus(existingRemoteOrder ? existingRemoteOrder.status : "CREATED")
         : "sent";
     const accepted = status === "pending" || status === "sent" || status === "delivered";
-    const jobStatus = accepted || status === "cancelled" ? status : "failed_terminal";
+    const jobStatus = status === "queued" ? "pending" : status;
     const handoff = buildOrderHandoffSnapshot(
         order,
         handoffStatusFromDeliveryStatus(jobStatus, source),
@@ -4406,6 +4426,10 @@ async function finalizePaidOrder(
             };
         }
 
+        if (!shouldFulfillPaidOrder && needsBoxfoxCancellation(orderData)) {
+            conflict("boxfox_cancellation_required", "Reconcile the existing delivery before closing payment");
+        }
+
         if (paidAmount != null && expectedTotal > 0 && paidAmount < expectedTotal) {
             return {
                 justFinalized: false,
@@ -4817,14 +4841,16 @@ async function cancelOrderDelivery(orderId: string, deliveryJob: Record<string, 
             updatedAt: new Date().toISOString(),
         }
         : null;
-    const externalId = asString(deliveryJob.externalId);
     const jobRef = db.collection(COLLECTIONS.deliveryJobs).doc(orderId);
-    let pending = deliveryJob.status === "sent" && !externalId;
+    const orderRef = db.collection(COLLECTIONS.orders).doc(orderId);
+    const latest = await jobRef.get();
+    const externalId = asString(latest.get("externalId")) || asString(deliveryJob.externalId);
+    const status = latest.get("status") || deliveryJob.status;
+    let pending = status === "sent" && !externalId;
     let deletedId = "";
-    if (externalId && deliveryJob.status !== "cancelled") {
+    if (externalId && status !== "cancelled") {
         try {
-            const current = externalId.startsWith("v3:") ? await jobRef.get() : null;
-            const provisional = current?.get("callbackOnly") === true && current.get("externalId") === externalId;
+            const provisional = latest.get("callbackOnly") === true && latest.get("externalId") === externalId;
             const result = currentBoxfoxConfig().enabled
                 ? await deleteBoxfoxOrder(externalId, orderId, provisional ? "callback" : "order") : null;
             pending = !result?.deleted;
@@ -4833,8 +4859,8 @@ async function cancelOrderDelivery(orderId: string, deliveryJob: Record<string, 
             pending = true;
         }
     }
-    const unconfirmed = await db.runTransaction(async transaction => {
-        const current = await transaction.get(jobRef);
+    const outcome = await db.runTransaction(async transaction => {
+        const [current, order] = await Promise.all([transaction.get(jobRef), transaction.get(orderRef)]);
         const stored = asString(current.get("externalId")) || externalId;
         const handle = stored === externalId && deletedId ? deletedId : stored;
         const uncertain = pending || (stored !== externalId && stored !== deletedId) || (!handle && current.get("v3Submitted") === true);
@@ -4848,11 +4874,18 @@ async function cancelOrderDelivery(orderId: string, deliveryJob: Record<string, 
             handoff: cancelledHandoff,
             updatedAt: serverTimestamp(),
         };
+        const data = order.data() || {};
+        const release = !uncertain && data.status === "cancelled" && hasReservedInventory(data) && !hasDispatchedInventory(data);
+        const releasedItems = release && await incrementOrderInventory(transaction, data.items) ? data.items : null;
         transaction.set(jobRef, { ...cancelledJob, ...(deletedId ? { callbackOnly: false } : {}) }, { merge: true });
-        transaction.set(db.collection(COLLECTIONS.orders).doc(orderId), { deliveryJob: cancelledJob }, { merge: true });
-        return uncertain;
+        transaction.set(orderRef, { deliveryJob: cancelledJob, ...(release ? { inventoryReserved: false } : {}) }, { merge: true });
+        return { uncertain, releasedItems };
     });
-    if (unconfirmed) logger.warn("delivery.cancellation_failed", { orderId });
+    if (outcome.uncertain) logger.warn("delivery.cancellation_failed", { orderId });
+    if (outcome.releasedItems) {
+        invalidateCatalogCache();
+        await triggerStockAlertsForReleasedItems(outcome.releasedItems);
+    }
 }
 
 async function confirmOrderRefund(orderId: string, requestedStatus: Order["status"]) {
@@ -4902,7 +4935,8 @@ async function confirmOrderRefund(orderId: string, requestedStatus: Order["statu
             conflict("refund_fulfillment_unchanged", "Refund settlement cannot advance fulfillment");
         }
         let releasedItems: unknown = null;
-        if (nextStatus === "cancelled" && !goodsDispatched && hasReservedInventory(orderData)) {
+        const releaseNow = nextStatus === "cancelled" && !goodsDispatched && !needsBoxfoxCancellation(orderData);
+        if (releaseNow && hasReservedInventory(orderData)) {
             if (await incrementOrderInventory(transaction, orderData.items)) {
                 releasedItems = orderData.items;
             }
@@ -4920,7 +4954,7 @@ async function confirmOrderRefund(orderId: string, requestedStatus: Order["statu
             paymentStatus,
             refundRequest: confirmedRefund,
             ...(paymentSession ? { paymentSession: { ...paymentSession, status: paymentStatus, updatedAt } } : {}),
-            ...(nextStatus === "cancelled" && !goodsDispatched ? { inventoryReserved: false } : {}),
+            ...(releaseNow ? { inventoryReserved: false } : {}),
             ...deletedCustomerOrderDataPatch(orderData.userId, nextStatus),
             updatedAt,
         }, { merge: true });
@@ -7990,7 +8024,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 }
                 const coupons = await prepareOrderCouponSettlement(transaction, orderId, orderData);
                 let releasedItems: unknown = null;
-                if (body.status === "cancelled" && hasReservedInventory(orderData)) {
+                if (body.status === "cancelled" && !needsBoxfoxCancellation(orderData) && hasReservedInventory(orderData)) {
                     if (await incrementOrderInventory(transaction, orderData.items)) {
                         releasedItems = orderData.items;
                     }
@@ -8712,7 +8746,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                     // A status callback cannot replace a verified cancellation handle.
                     const stored = [existingJob.get("externalId"), current.get("deliveryJob")?.externalId]
                         .map(value => asString(value)).filter(Boolean);
-                    if (wouldRegressBoxfoxProgress(existingJob.get("status"), deliveryStatus)) return false;
+                    if (wouldRegressBoxfoxProgress(existingJob, deliveryStatus, "provider")) return false;
                     const pinnedV3 = existingJob.get("boxfoxVersion") === 3 || existingJob.get("v3Submitted") === true;
                     const callbackId = asString(body.sid || body.externalId);
                     const legacySid = /^\d+$/.test(stored[0]) ? asString(body.sid) : "";
@@ -8728,6 +8762,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                         ...jobPatch,
                         externalId,
                         ...(pinnedV3 && !stored.length && externalId ? { callbackOnly: true } : {}),
+                        ...(deliveryStatus === "failed_terminal" ? { courierReturned: true } : {}),
                         createdAt: existingJob.exists ? existingJob.get("createdAt") || serverTimestamp() : serverTimestamp(),
                         updatedAt: serverTimestamp(),
                     }, { merge: true });
@@ -8739,7 +8774,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                         orderId: remoteId,
                         status,
                     });
-                    request.log?.warn?.({ remoteId }, "Ignoring Boxfox webhook for an order cancelled mid-update");
+                    request.log?.warn?.({ remoteId }, "Ignoring stale Boxfox progress or a cancelled order");
                     return BoxfoxWebhookResponseSchema.parse({
                         received: true,
                         orderId: remoteId,
