@@ -127,7 +127,7 @@ test("identical orders from another checkout cannot match, even when clocks diff
     getFirestore:vi.fn(),doc:vi.fn(),getDoc:async () => ({get:(key:string) => fields[key]}),
   }));
   try {
-    const order = {id:"one",userId:"owner",createdAt:"2001-01-01T00:00:00Z"} as import("@reflex/contracts").Order;
+    const order = {id:"one",userId:"owner",notes:body.notes,createdAt:"2001-01-01T00:00:00Z"} as import("@reflex/contracts").Order;
     const attempt = {items,token:"basket-key",hash};
     expect(await matchesAttempt(api,"owner",order,attempt)).toBe(true);
     expect(await matchesAttempt(api,"owner",order,{...attempt,token:"another-key"})).toBe(false);

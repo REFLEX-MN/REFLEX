@@ -520,7 +520,7 @@ test("a paid direct order with a lost response does not capture the next purchas
   await expect(page.locator(".purchase-row")).toHaveCount(2);
 });
 
-test("failed Buy Now preserves basket verification and a failed match can be retried",async ({page}) => {
+test("Buy Now protects an open basket invoice and a failed match can be retried",async ({page}) => {
   await page.goto("/product/18");
   await page.getByText("Сагсанд нэмэх").click();
   await page.getByRole("link",{name:"Сагс (1)"}).click();
@@ -532,18 +532,15 @@ test("failed Buy Now preserves basket verification and a failed match can be ret
   await page.setViewportSize({width:390,height:844});
   await page.goto("/product/18");
   await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
-  await page.evaluate(() => {
-    const write = Storage.prototype.setItem;
-    Storage.prototype.setItem = function(key,value) {
-      if (key.startsWith("reflex.demo.v1.")) throw Error("Direct checkout unavailable");
-      write.call(this,key,value);
-    };
-  });
   await page.getByText("QPay-аар төлөх").click();
-  await expect(page.getByText("Direct checkout unavailable")).toBeVisible();
+  await expect(page.getByText("Өмнөх захиалгыг харах")).toBeVisible();
   expect((await storedBasket(page,true)).submitting).toEqual(attempt);
-  await page.goto("/orders");
-  await page.locator(".purchase-row").first().click();
+  const orders = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("reflex.demo.v1." + localStorage.getItem("reflex.demo.v1"))!).orders);
+  expect(orders).toHaveLength(1);
+  expect(orders[0].paymentStatus).toBe("awaiting_payment");
+  await page.getByText("Өмнөх захиалгыг харах").click();
+  await expect(page.getByText("Туршилтаар төлөх")).toBeVisible();
   // Make only the demo's attempt index unavailable, leaving the order readable.
   const attempts = await page.evaluate(() => {
     const key = "reflex.demo.v1." + localStorage.getItem("reflex.demo.v1");
@@ -632,4 +629,49 @@ test("a competing tab cannot displace an in-flight checkout",async ({page,contex
   expect((await storedBasket(page,true)).pending).toHaveLength(1);
   await second.goto("/orders");
   await expect(second.locator(".purchase-row")).toHaveCount(1);
+});
+
+test("a late paid receipt survives a rejected second attempt with a changed basket",async ({page}) => {
+  await page.goto("/product/18");
+  await page.getByText("Сагсанд нэмэх").click();
+  await page.getByRole("link",{name:"Сагс (1)"}).click();
+  await page.getByText("Худалдан авах").click();
+  await signIn(page);
+  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  await loseInvoiceResponse(page);
+  // Delay visibility of the first order until the second checkout is refused.
+  const original = await page.evaluate(() => {
+    const key = "reflex.demo.v1." + localStorage.getItem("reflex.demo.v1");
+    const account = JSON.parse(localStorage.getItem(key)!);
+    localStorage.setItem(key,JSON.stringify({...account,orders:[],attempts:[]}));
+    return account;
+  });
+  await page.goto("/product/18");
+  await page.getByText("Сагсанд нэмэх").click();
+  await page.getByRole("link",{name:"Сагс (2)"}).click();
+  await page.getByText("Худалдан авах").click();
+  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key,value) {
+      if (key.startsWith("reflex.demo.v1.") && JSON.parse(value).orders.length) {
+        Storage.prototype.setItem = write;
+        throw Error("Checkout in progress");
+      }
+      write.call(this,key,value);
+    };
+  });
+  await page.getByText("QPay-аар төлөх").click();
+  await expect(page.getByText("Checkout in progress")).toBeVisible();
+  await page.evaluate(account => {
+    localStorage.setItem("reflex.demo.v1." + account.profile.id,JSON.stringify(account));
+  },original);
+  await page.goto("/orders");
+  await page.locator(".purchase-row").first().click();
+  await page.getByText("Туршилтаар төлөх").click();
+  await page.getByText("Төлсөн барааг сагснаас хасах").click();
+  await expect(page.getByRole("link",{name:"Сагс (1)"})).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("link",{name:"Сагс (1)"})).toBeVisible();
+  await expect(page.getByText("Төлсөн барааг сагснаас хасах")).toHaveCount(0);
 });

@@ -1,6 +1,6 @@
 import type { Order } from "@reflex/contracts";
 import type { Checkout, StoreApi } from "./types";
-import { attachReceipt, checkoutHash, checkoutReference, referencedCheckout, trackCheckout, type Basket } from "./basket";
+import { attachReceipt, attempts, checkoutHash, checkoutReference, forgetAttempt, referencedCheckout, trackCheckout, type Basket } from "./basket";
 import { RequestError } from "./requestError";
 
 type Context = {
@@ -17,19 +17,17 @@ function open(order:Order) {
   return order.status !== "cancelled" && ["pending","awaiting_payment"].includes(order.paymentStatus);
 }
 
-async function findAttempt(api:StoreApi,uid:string,key:string,hash:string) {
+async function findAttempt(api:StoreApi,uid:string,orders:Order[],key:string,hash:string) {
   const reference = api.demo ? undefined : await checkoutReference(key);
-  for (const archived of [false,true]) {
-    for (const order of await api.orders(archived)) {
-      if (order.userId !== uid || (reference && order.notes?.split("\n").at(-1) !== reference)) continue;
-      if (await api.verifyCheckout(order.id,uid,key,hash)) return order;
-    }
+  for (const order of orders) {
+    if (order.userId !== uid || (reference && order.notes?.split("\n").at(-1) !== reference)) continue;
+    if (await api.verifyCheckout(order.id,uid,key,hash)) return order;
   }
 }
 
 export function commitAttempt(latest:Basket, snapshot:Basket, key:string, hash:string) {
   if (!latest.preparing || latest.preparing.token !== snapshot.preparing?.token ||
-      latest.submitting?.token !== snapshot.submitting?.token ||
+      attempts(latest).map(a => a.token).join() !== attempts(snapshot).map(a => a.token).join() ||
       latest.pending?.some(receipt => !snapshot.pending?.some(old => old.id === receipt.id))) {
     throw Error("Захиалгыг дахин шалгана уу.");
   }
@@ -48,43 +46,67 @@ export function placeCheckout(context:Context,data:Checkout,direct:boolean) {
       if (JSON.stringify(basket.cart) !== JSON.stringify(data.items)) throw Error("Сагс өөрчлөгдсөн байна. Дахин шалгана уу.");
       return {...basket,preparing:{token,items:data.items}};
     });
-    for (const receipt of snapshot?.pending ?? []) {
-      const earlier = await api.order(receipt.id);
-      if (earlier.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
-      remember(earlier);
-      if (earlier.paymentStatus === "paid") throw new RequestError("earlier_order_paid",earlier.id);
-      if (open(earlier)) throw new RequestError("earlier_order_open",earlier.id);
-    }
-
-    // Direct purchases have a separate retry key and never edit the basket.
+    // The QPay endpoint closes earlier invoices account-wide, even for Buy
+    // Now. Only the verified retry of the very same invoice may bypass this.
     const slot = direct ? context.storageKey + ":direct:" + await checkoutHash(data) : undefined;
-    const attempt = snapshot?.submitting;
-    const priorKey = slot ? sessionStorage.getItem(slot) : attempt?.token;
+    const directKey = slot && sessionStorage.getItem(slot);
+    const claims = snapshot ? attempts(snapshot) : [];
+    // Only delivered orders can be archived. Check those only for retries.
+    const orders = claims.length || directKey
+      ? (await Promise.all([api.orders(false),api.orders(true)])).flat()
+      : await api.orders(false);
     const bodyFor = async (key:string) => api.demo ? data : referencedCheckout(data,key);
     let key:string = token;
-    if (priorKey) {
-      const candidateHash = await checkoutHash(await bodyFor(priorKey));
-      const priorHash = slot ? candidateHash : attempt?.hash;
-      if (priorHash) {
-        const earlier = await findAttempt(api,uid,priorKey,priorHash);
-        if (slot) {
-          if (earlier && !open(earlier)) sessionStorage.removeItem(slot);
-          else key = priorKey;
-        } else if (candidateHash === priorHash && (!earlier || open(earlier))) {
-          // The order may exist before its invoice is ready. Resume with the
-          // original key so the API can finish it without replacing the order.
-          key = priorKey;
-        } else if (earlier && (open(earlier) || (attempt?.items.length && earlier.paymentStatus === "paid"))) {
-          remember(earlier);
-          throw new RequestError(open(earlier) ? "earlier_order_open" : "earlier_order_paid",earlier.id);
-        }
+    let retryOrder:string | undefined;
+    const closed = new Set<string>();
+    if (slot && directKey) {
+      const hash = await checkoutHash(await bodyFor(directKey));
+      const prior = await findAttempt(api,uid,orders,directKey,hash);
+      if (prior && !open(prior)) sessionStorage.removeItem(slot);
+      else {
+        key = directKey;
+        retryOrder = prior?.id;
       }
+    }
+
+    for (const receipt of snapshot?.pending ?? []) {
+      const prior = orders.find(o => o.id === receipt.id) ?? await api.order(receipt.id);
+      if (prior.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+      remember(prior);
+      if (prior.paymentStatus === "paid") throw new RequestError("earlier_order_paid",prior.id);
+      if (open(prior)) throw new RequestError("earlier_order_open",prior.id);
+    }
+    for (const claim of claims) {
+      if (!claim.hash) continue;
+      const prior = await findAttempt(api,uid,orders,claim.token,claim.hash);
+      if (prior && !open(prior)) {
+        if (claim.items.length && prior.paymentStatus === "paid") {
+          remember(prior);
+          throw new RequestError("earlier_order_paid",prior.id);
+        }
+        closed.add(claim.token);
+      } else if (!retryOrder && (prior || key === token) &&
+          await checkoutHash(await bodyFor(claim.token)) === claim.hash) {
+        key = claim.token;
+        retryOrder = prior?.id;
+      }
+    }
+
+    const unpaid = orders.find(o => o.userId === uid && o.id !== retryOrder &&
+      o.paymentMethod === "qpay" && o.status !== "delivered" && open(o));
+    if (unpaid) {
+      remember(unpaid);
+      throw new RequestError("earlier_order_open",unpaid.id);
     }
 
     const body = await bodyFor(key);
     if (snapshot) {
       const hash = await checkoutHash(body);
-      await edit(latest => commitAttempt(latest,snapshot,key,hash));
+      await edit(latest => {
+        let next = commitAttempt(latest,snapshot,key,hash);
+        for (const old of closed) next = forgetAttempt(next,old);
+        return next;
+      });
     }
     if (!active()) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
     checkPrice();
@@ -93,12 +115,12 @@ export function placeCheckout(context:Context,data:Checkout,direct:boolean) {
       const order = await api.checkout(body,key,uid);
       if (!active() || order.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
       if (slot) sessionStorage.removeItem(slot);
-      else await edit(latest => latest.submitting?.token === key ? attachReceipt(latest,order) : latest);
+      else await edit(latest => attachReceipt(latest,order,key));
       return order;
     } catch (error) {
       if (error instanceof RequestError && ["checkout_recovery_required","earlier_order_paid"].includes(error.code)) {
         if (slot) sessionStorage.removeItem(slot);
-        else await edit(latest => latest.submitting?.token === key ? {...latest,submitting:undefined} : latest);
+        else await edit(latest => forgetAttempt(latest,key));
       }
       throw error;
     }

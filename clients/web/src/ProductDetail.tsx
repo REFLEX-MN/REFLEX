@@ -101,10 +101,18 @@ function ProductPanel({ product, onClose }: Options) {
   const navigate = useNavigate();
   const choices = useRef<HTMLDivElement>(null);
   const [missingSize, setMissingSize] = useState(false);
-  const [color, setColor] = useState(product.colors[0]);
-  const [size, setSize] = useState(product.sizes.length === 1 ? product.sizes[0] : "");
+  const [selectedColor, setColor] = useState(product.colors[0]);
+  const color = product.colors.includes(selectedColor) ? selectedColor : product.colors[0];
+  const [selectedSize, setSize] = useState("");
+  const size = product.sizes.includes(selectedSize) ? selectedSize : product.sizes.length === 1 ? product.sizes[0] : "";
   const [index, setIndex] = useState(0);
   const [added, setAdded] = useState(false);
+  useLayoutEffect(() => {
+    if (selectedColor === color) return;
+    setColor(color);
+    setIndex(0);
+    setAdded(false);
+  },[color,selectedColor]);
   const [adding, setAdding] = useState(false);
   const inFlight = useRef(false);
   const mounted = useRef(false);

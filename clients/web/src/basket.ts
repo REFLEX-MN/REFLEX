@@ -5,14 +5,28 @@ import type { Checkout, Line, StoreApi } from "./types";
 
 const receipt = z.object({id:z.string(), items:CheckoutItemRequestSchema.array(), createdAt:z.string()});
 const tracking = z.object({token:z.string(),items:CheckoutItemRequestSchema.array()});
+const attempt = tracking.extend({hash:z.string().optional()});
 const saved = z.object({
   cart: CheckoutItemRequestSchema.array(), favorites: z.string().array(),
   preparing: tracking.optional(),
-  submitting: tracking.extend({hash:z.string().optional()}).optional(),
+  submitting: attempt.optional(),
+  interrupted: attempt.array().optional(),
   // Older storefront builds stored a single receipt.
   pending: z.union([receipt.array(),receipt.transform(value => [value])]).optional(),
 });
 export type Basket = z.infer<typeof saved>;
+
+export function attempts(basket:Basket) {
+  const earlier = basket.interrupted ?? [];
+  return basket.submitting ? [basket.submitting,...earlier] : earlier;
+}
+
+export function forgetAttempt(basket:Basket, token:string):Basket {
+  return {...basket,
+    submitting:basket.submitting?.token === token ? undefined : basket.submitting,
+    interrupted:basket.interrupted?.filter(entry => entry.token !== token),
+  };
+}
 
 export function sameVariant(a:Line, b:Line) {
   return a.productId === b.productId && a.size === b.size && (a.color ?? null) === (b.color ?? null);
@@ -27,22 +41,28 @@ export function changeCart(basket:Basket, cart:Line[]): Basket {
   const pending = basket.pending?.map(order => ({...order,items:retained(order.items)})).filter(order => order.items.length);
   const submitting = basket.submitting && {...basket.submitting,items:retained(basket.submitting.items)};
   const preparing = basket.preparing && {...basket.preparing,items:retained(basket.preparing.items)};
-  return {...basket,cart,submitting,preparing,pending};
+  const interrupted = basket.interrupted?.map(a => ({...a,items:retained(a.items)})).filter(a => a.items.length);
+  return {...basket,cart,submitting,interrupted,preparing,pending};
 }
 
 // Preserve edits to the previous attempt until we know whether this is a replay.
 export function trackCheckout(basket:Basket, key:string, hash?:string): Basket {
   if (!basket.preparing) throw Error("Захиалгыг дахин шалгана уу.");
-  const submitting = basket.submitting?.token === key
-    ? basket.submitting : {token:key,items:basket.preparing.items,hash};
-  return {...basket,preparing:undefined,submitting};
+  // A lost response can precede the order becoming visible. Keep each
+  // unresolved claim until it is reconciled or its original units are gone.
+  const prior = attempts(basket);
+  const submitting = prior.find(a => a.token === key) ?? {token:key,items:basket.preparing.items,hash};
+  const interrupted = prior.filter(a => a.token !== key && a.hash && a.items.length);
+  return {...basket,preparing:undefined,submitting,interrupted};
 }
 
-export function attachReceipt(basket:Basket, order:Pick<Order,"id"|"createdAt">): Basket {
-  const items = basket.submitting?.items;
+export function attachReceipt(basket:Basket, order:Pick<Order,"id"|"createdAt">, token = basket.submitting?.token): Basket {
+  if (!token) return basket;
+  const items = attempts(basket).find(a => a.token === token)?.items;
+  const next = forgetAttempt(basket,token);
   const pending = basket.pending ?? [];
-  if (!items?.length || pending.some(entry => entry.id === order.id)) return {...basket,submitting:undefined};
-  return {...basket,submitting:undefined,pending:[...pending,{id:order.id,createdAt:order.createdAt,items}]};
+  if (!items?.length || pending.some(entry => entry.id === order.id)) return next;
+  return {...next,pending:[...pending,{id:order.id,createdAt:order.createdAt,items}]};
 }
 
 export function settleBasket(basket:Basket, id:string, paid:boolean): Basket {
@@ -59,7 +79,8 @@ export function settleBasket(basket:Basket, id:string, paid:boolean): Basket {
     .map(order => ({...order,items:remaining(order.items)})).filter(order => order.items.length);
   const submitting = basket.submitting && {...basket.submitting,items:remaining(basket.submitting.items)};
   const preparing = basket.preparing && {...basket.preparing,items:remaining(basket.preparing.items)};
-  return {...basket,cart:remaining(basket.cart),pending,submitting,preparing};
+  const interrupted = basket.interrupted?.map(a => ({...a,items:remaining(a.items)})).filter(a => a.items.length);
+  return {...basket,cart:remaining(basket.cart),pending,submitting,interrupted,preparing};
 }
 
 export function mergeLines(cart: Line[], item: Line) {
@@ -175,6 +196,7 @@ export async function referencedCheckout(data:Checkout,key:string):Promise<Check
 export async function matchesAttempt(api:StoreApi,uid:string,order:Order,attempt:Basket["submitting"]) {
   // Match the specific checkout, even if the device clock is wrong.
   if (!attempt?.items.length || !attempt.hash || order.userId !== uid) return false;
+  if (!api.demo && order.notes?.split("\n").at(-1) !== await checkoutReference(attempt.token)) return false;
   return api.verifyCheckout(order.id,uid,attempt.token,attempt.hash);
 }
 

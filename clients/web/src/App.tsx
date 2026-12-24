@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider, useQueries, useQuery, useQueryClient 
 import { Heart, Search, ShoppingBag, UserRound } from "lucide-react";
 import { StoreContext, useStore, type Store } from "./store";
 import { AddressConflict } from "./addresses";
+import type { Order } from "@reflex/contracts";
 import type { Basket } from "./basket";
 import type { StoreApi } from "./types";
 import { Account, LoginForm } from "./Account";
@@ -11,7 +12,7 @@ import { Cart, CheckoutPage, Orders, OrderDetail } from "./Purchase";
 import { Coupons, Favorites, Home, Shop } from "./Catalog";
 import { ProductDetail } from "./ProductDetail";
 import { placeCheckout } from "./checkout";
-import { attachReceipt, cartLimit, changeCart, editBasket, importGuest, matchesAttempt, mergeLines, readBasket, sameVariant, settleBasket } from "./basket";
+import { attachReceipt, attempts, cartLimit, changeCart, editBasket, importGuest, matchesAttempt, mergeLines, readBasket, sameVariant, settleBasket } from "./basket";
 import { MobileHome, MobileShop, MobileSearch, MobileTabs, MobileHeader, usePhone } from "./Mobile";
 import { stock } from "./pricing";
 
@@ -153,6 +154,13 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
       {uid && <button onClick={() => void api.signOut()}>Гарах</button>}</div>;
   }
   if (!basket || !catalog.data || (uid && !profile.data)) return <p className="container">Уншиж байна…</p>;
+  const claims = attempts(basket).filter(a => a.items.length && a.hash);
+  async function matchingToken(order:Order) {
+    if (!uid || order.paymentStatus !== "paid") return;
+    for (const claim of claims) {
+      if (await matchesAttempt(api,uid,order,claim)) return claim.token;
+    }
+  }
   const store: Store = {
     api, phone, searchKey:storageKey + ":search", ...catalog.data, user:profile.data ?? null, coupons:coupons.data ?? [], ...basket,
     login:() => showSignIn(true), loginForCoupon:id => { pendingCoupon.current = id; showSignIn(true); }, notify, refresh:() => client.invalidateQueries(),
@@ -184,14 +192,13 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
         return changeCart(current,current.cart.map(i => i === line ? {...line,quantity} : i));
       }).catch(warn);
     },
-    recoveryKey:basket.submitting?.items.length ? basket.submitting.token : undefined,
-    canRecover:order => uid && order.paymentStatus === "paid"
-      ? matchesAttempt(api,uid,order,basket.submitting) : Promise.resolve(false),
+    recoveryKey:claims.map(a => a.token).join(",") || undefined,
+    canRecover:async order => !!await matchingToken(order),
     recover:async order => {
-      const token = basket.submitting?.token;
-      if (!token || !await store.canRecover(order)) throw Error("Захиалгыг дахин шалгана уу.");
-      await edit(current => current.submitting?.token === token
-        ? settleBasket(attachReceipt(current,order),order.id,true) : current);
+      const token = await matchingToken(order);
+      if (!token) throw Error("Захиалгыг дахин шалгана уу.");
+      await edit(current => attempts(current).some(a => a.token === token)
+        ? settleBasket(attachReceipt(current,order,token),order.id,true) : current);
     },
     checkout:async (data,direct,checkPrice) => {
       if (!uid) throw Error("Нэвтэрнэ үү.");

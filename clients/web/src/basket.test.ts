@@ -78,3 +78,21 @@ test("a late receipt or changed attempt invalidates a checkout preflight",async 
   expect(() => commitAttempt({...snapshot,submitting:{token:"other",items:cart}},snapshot,"draft","hash")).toThrow();
   expect(commitAttempt(snapshot,snapshot,"draft","hash").submitting?.token).toBe("draft");
 });
+
+test("late attempts retain their own quantities through edits and overlapping settlements",() => {
+  const coat = {productId:"coat",size:"M",quantity:1};
+  const shoe = {productId:"shoe",size:"42",quantity:1};
+  const cart = [coat,shoe];
+  const first = {token:"first",hash:"hash1",items:cart};
+  const second = trackCheckout({cart,favorites:[],submitting:first,
+    preparing:{token:"second",items:cart}},"second","hash2");
+  const edited = changeCart(changeCart(second,[coat]),cart);
+  expect(edited.interrupted?.[0].items).toEqual([coat]);
+  const createdAt = "2026-01-01T00:00:00Z";
+  const paid = settleBasket(attachReceipt(edited,{id:"one",createdAt},"first"),"one",true);
+  expect(paid.cart).toEqual([shoe]);
+  expect(paid.interrupted).toEqual([]);
+  expect(paid.submitting?.items).toEqual([]);
+  const last = settleBasket(attachReceipt(paid,{id:"two",createdAt},"second"),"two",true);
+  expect(last.cart).toEqual([shoe]);
+});
