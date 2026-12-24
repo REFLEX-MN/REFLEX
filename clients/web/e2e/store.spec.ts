@@ -282,6 +282,8 @@ test("a late checkout keeps the current page, new basket items and favorites", a
 test("guest import failure preserves sign-in and the guest basket for retry", async ({page}) => {
   await page.goto("/product/18");
   await page.getByText("Сагсанд нэмэх").click();
+  // Inject the failure only after the initial guest write has committed.
+  await expect(page.getByRole("link",{name:"Сагс (1)"})).toBeVisible();
   await page.evaluate(() => {
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function(value,key) {
@@ -292,6 +294,8 @@ test("guest import failure preserves sign-in and the guest basket for retry", as
   await page.getByRole("link",{name:"Профайл"}).click();
   await signIn(page);
   await expect(page.getByRole("alert")).toContainText("Зочны сагсыг");
+  expect((await storedBasket(page)).cart).toHaveLength(1);
+  expect(await storedBasket(page,true)).toBeUndefined();
   await expect(page.getByLabel("Нэр",{exact:true})).toBeVisible();
   await page.reload();
   await expect(page.getByRole("link",{name:"Сагс (1)"})).toBeVisible();
