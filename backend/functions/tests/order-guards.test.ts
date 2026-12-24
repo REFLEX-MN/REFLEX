@@ -2688,7 +2688,8 @@ describe("order and bootstrap guards", () => {
         });
         try {
             seedBoxfoxRetry({ attempts: 0, boxfoxVersion: 1, v3Submitted: false });
-            setStoredDoc("orders", "retry", { deliveryJob: getStoredDoc("deliveryJobs", "retry")?.data }, { merge: true });
+            // Simulate a job queued by the previous worker before it updated the order copy.
+            expect(getStoredDoc("orders", "retry")?.data.deliveryJob).toBeFalsy();
             const { retryFailedBoxfoxDeliveries } = await import("../src/routes");
             await retryFailedBoxfoxDeliveries();
             expect(getStoredDoc("orders", "retry")?.data).toMatchObject({
@@ -3159,6 +3160,7 @@ describe("order and bootstrap guards", () => {
             },
         });
 
+        expect(getStoredDoc("notifications", "order_status_order_1_delivered")).toBeUndefined();
         expect(response.statusCode).toBe(200);
         expect(getStoredDoc("orders", "order_1")?.data).toMatchObject({
             status: "delivered",

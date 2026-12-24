@@ -119,14 +119,24 @@ export type BoxfoxOrderInput = {
     products: Array<{ code: string; qty: number }>;
 };
 
+function legacyHandle(value: unknown) {
+    if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return String(value);
+    if (typeof value !== "string") return "";
+    const handle = value.trim();
+    return handle.startsWith("v3:") ? "" : handle;
+}
+
 export async function createBoxfoxOrder(input: BoxfoxOrderInput, beforeSubmit?: () => Promise<void>): Promise<{ id?: number; sid?: string }> {
     const config = getBoxfoxConfig();
     if (config.useV3) return v3.createOrder(config, input, beforeSubmit);
     if (input.horooId >= 10_000) badRequest("boxfox_area_invalid", "Address requires Boxfox 3.0");
-    return authedBoxfoxRequest<{ id?: number; sid?: string }>("/order_create", {
+    const result = await authedBoxfoxRequest<{ id?: unknown; sid?: unknown } | null>("/order_create", {
         method: "POST",
         body: JSON.stringify(input),
     }, beforeSubmit);
+    const sid = legacyHandle(result?.sid) || legacyHandle(result?.id);
+    if (!sid) conflict("boxfox_order_invalid", "Missing or invalid legacy Boxfox order ID");
+    return { sid };
 }
 
 export async function deleteBoxfoxOrder(sid: string, remoteId?: string, source: "order" | "callback" | "submission" = "order"): Promise<{ deleted?: boolean; sid?: string }> {

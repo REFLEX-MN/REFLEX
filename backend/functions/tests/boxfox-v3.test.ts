@@ -219,6 +219,18 @@ describe("Boxfox 3.0", () => {
         expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it("rejects a missing legacy handle after marking submission and accepts a numeric fallback", async () => {
+        vi.stubEnv("BOXFOX_API_VERSION", "1");
+        const mark = vi.fn();
+        fetchMock.mockResolvedValueOnce(Response.json({ token: "test-token" }))
+            .mockResolvedValueOnce(Response.json({ sid: " ", id: false }))
+            .mockResolvedValueOnce(Response.json({ sid: " ", id: 42 }));
+        await expect(provider.createBoxfoxOrder(input, mark)).rejects.toMatchObject({ code: "boxfox_order_invalid" });
+        expect(mark).toHaveBeenCalledOnce();
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        await expect(provider.createBoxfoxOrder(input)).resolves.toEqual({ sid: "42" });
+    });
+
     it("does not mark a create as sent without a provider order ID", async () => {
         login();
         fetchMock.mockResolvedValueOnce(Response.json(addresses))

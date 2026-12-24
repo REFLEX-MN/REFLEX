@@ -348,8 +348,9 @@ async function deleteCustomerAccountData(userId: string) {
         conflict("order_settlement_pending", "An unpaid order still needs to be settled before account deletion");
     }
     await anonymizeOrderDocs(settledOrdersSnapshot.docs, userId);
-    // A courier transaction committed before anonymization may have just added a notice.
-    // Later transactions read the anonymized order and skip the inbox write.
+    // Stop both sources before sweeping the inbox. Concurrent writers re-read
+    // the order or alert transactionally and cannot recreate notices afterwards.
+    await deleteDocumentRefs(stockAlertsSnapshot.docs.map(doc => doc.ref));
     const notificationsSnapshot = await db.collection(COLLECTIONS.notifications).where("userId", "==", userId).get();
     await deleteDocumentRefs([
         db.collection(COLLECTIONS.users).doc(userId),
@@ -358,7 +359,6 @@ async function deleteCustomerAccountData(userId: string) {
         ...notificationsSnapshot.docs.map((doc) => doc.ref),
         ...feedbackSnapshot.docs.map((doc) => doc.ref),
         ...reviewsSnapshot.docs.map((doc) => doc.ref),
-        ...stockAlertsSnapshot.docs.map((doc) => doc.ref),
         ...couponClaimsSnapshot.docs.map((doc) => doc.ref),
     ]);
 
@@ -3447,15 +3447,34 @@ function orderStatusNotice(order: Pick<Order, "id" | "userId">, status: Order["s
     };
 }
 
+async function writeOrderNotice(
+    transaction: FirebaseFirestore.Transaction,
+    orderId: string,
+    notice: NonNullable<ReturnType<typeof orderStatusNotice>>,
+) {
+    const id = orderStatusNotificationId(orderId, notice.payload.status);
+    const ref = db.collection(COLLECTIONS.notifications).doc(id);
+    const existing = await transaction.get(ref);
+    transaction.set(ref, {
+        id, ...notice,
+        ...(!existing.exists ? { isRead: false, createdAt: serverTimestamp() } : {}),
+    }, { merge: true });
+}
+
 async function notifyOrderStatus(
     order: Order,
     status = order.status,
     options: { sendPush?: boolean } = {},
 ) {
     const notice = orderStatusNotice(order, status);
-    if (!notice) return;
-    await createNotification({ id: orderStatusNotificationId(order.id, status), ...notice });
-    if (options.sendPush !== false) await sendPushNotification(notice);
+    if (!notice || !notice.userId || notice.userId.startsWith("deleted:")) return;
+    const written = await db.runTransaction(async transaction => {
+        const current = await transaction.get(db.collection(COLLECTIONS.orders).doc(order.id));
+        if (current.get("userId") !== notice.userId || current.get("status") !== status) return false;
+        await writeOrderNotice(transaction, order.id, notice);
+        return true;
+    });
+    if (written && options.sendPush !== false) await sendPushNotification(notice);
 }
 
 const StockAlertRequestSchema = z.object({
@@ -3550,29 +3569,24 @@ async function triggerStockAlertsForRestock(product: CatalogProduct, sizes: stri
             .get();
         for (const doc of snapshot.docs) {
             const userId = asString(doc.get("userId"));
-            await doc.ref.set({
-                status: "triggered",
-                triggeredAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-            }, { merge: true });
+            const notice = {
+                userId, type: "system" as const, title: product.name,
+                body: STOCK_ALERT_PUSH_BODY, payload: buildStockAlertPayload(product.id, size),
+            };
             try {
-                await createNotification({
-                    // Unique per trigger: reusing the alert id would merge into
-                    // an already-read notification from a previous restock.
-                    id: `stock_alert_${doc.id}_${Date.now()}`,
-                    userId,
-                    type: "system",
-                    title: product.name,
-                    body: STOCK_ALERT_PUSH_BODY,
-                    payload: buildStockAlertPayload(product.id, size),
+                const triggered = await db.runTransaction(async transaction => {
+                    const alert = await transaction.get(doc.ref);
+                    if (!alert.exists || alert.get("userId") !== userId || alert.get("status") !== "active") return false;
+                    transaction.set(doc.ref, {
+                        status: "triggered", triggeredAt: serverTimestamp(), updatedAt: serverTimestamp(),
+                    }, { merge: true });
+                    const id = `stock_alert_${doc.id}_${newId()}`;
+                    transaction.set(db.collection(COLLECTIONS.notifications).doc(id), {
+                        id, ...notice, isRead: false, createdAt: serverTimestamp(),
+                    });
+                    return true;
                 });
-                await sendPushNotification({
-                    userId,
-                    title: product.name,
-                    body: STOCK_ALERT_PUSH_BODY,
-                    type: "system",
-                    payload: buildStockAlertPayload(product.id, size),
-                });
+                if (triggered) await sendPushNotification(notice);
             } catch (error) {
                 logger.warn("stock_alerts.notify_failed", {
                     productId: product.id,
@@ -3726,32 +3740,6 @@ async function safelyNotifyAdminsOfNewOrder(order: Order) {
     }
 }
 
-async function persistDeliveryJob(orderId: string, payload: Record<string, unknown>) {
-    const jobRef = db.collection(COLLECTIONS.deliveryJobs).doc(orderId);
-    const existing = await jobRef.get();
-    await jobRef.set({
-        orderId,
-        provider: "boxfox",
-        ...payload,
-        createdAt: existing.exists ? existing.get("createdAt") || serverTimestamp() : serverTimestamp(),
-        updatedAt: serverTimestamp(),
-    }, { merge: true });
-}
-
-async function syncOrderDeliveryJob(orderId: string) {
-    const snapshot = await db.collection(COLLECTIONS.deliveryJobs).doc(orderId).get();
-    if (!snapshot.exists) {
-        return null;
-    }
-
-    const deliveryJob = snapshot.data() || {};
-    await db.collection(COLLECTIONS.orders).doc(orderId).set({
-        deliveryJob,
-        updatedAt: serverTimestamp(),
-    }, { merge: true });
-    return deliveryJob;
-}
-
 // The caller has read both documents in the same transaction that writes the
 // delivery job. A concurrent return forces a retry before the order can advance.
 async function deliveryTransition(
@@ -3770,15 +3758,7 @@ async function deliveryTransition(
     const orderId = order.id;
     const userId = asString(order.get("userId"));
     const notice = userId && !userId.startsWith("deleted:") ? orderStatusNotice({ id: orderId, userId }, toStatus) : null;
-    if (notice) {
-        const id = orderStatusNotificationId(orderId, toStatus);
-        const ref = db.collection(COLLECTIONS.notifications).doc(id);
-        const existing = await transaction.get(ref);
-        transaction.set(ref, {
-            id, ...notice,
-            ...(!existing.exists ? { isRead: false, createdAt: serverTimestamp() } : {}),
-        }, { merge: true });
-    }
+    if (notice) await writeOrderNotice(transaction, orderId, notice);
     transaction.set(db.collection(COLLECTIONS.orderEvents).doc(newId()), {
         orderId, type: "order_status_auto_updated", createdAt: serverTimestamp(),
         payload: { fromStatus, toStatus, source, deliveryStatus },
@@ -3950,19 +3930,28 @@ async function sendOrderToBoxfox(orderId: string, order: Order, attemptNumber: n
             const ref = db.collection(COLLECTIONS.deliveryJobs).doc(orderId);
             await db.runTransaction(async transaction => {
                 const job = await transaction.get(ref);
-                const current = await transaction.get(db.collection(COLLECTIONS.orders).doc(orderId));
-                if (hasBoxfoxSubmission(job) || job.get("status") === "cancelled" || current.get("status") === "cancelled") {
+                const orderRef = db.collection(COLLECTIONS.orders).doc(orderId);
+                const current = await transaction.get(orderRef);
+                if (!job.exists || hasBoxfoxSubmission(job) || job.get("status") === "cancelled"
+                    || current.get("paymentStatus") !== "paid" || ["cancelled", "delivered"].includes(current.get("status"))) {
                     conflict("boxfox_create_blocked", "Boxfox job already submitted or cancelled");
                 }
                 const marker = currentBoxfoxConfig().useV3 ? "v3Submitted" : "legacySubmitted";
+                // Repair a missing copy on jobs queued before atomic publication.
+                if (!current.get("deliveryJob")) {
+                    const deliveryJob = { provider: "boxfox", status: job.get("status"), attempts: asNumber(job.get("attempts")) };
+                    transaction.set(orderRef, { deliveryJob }, { merge: true });
+                }
                 transaction.set(ref, { [marker]: true }, { merge: true });
             });
         });
 
+    const externalId = asString(result.sid) || asString(result.id);
+    if (!externalId) conflict("boxfox_order_invalid", "Missing Boxfox order ID");
     const deliveryJob = {
         provider: "boxfox",
         status: jobStatus,
-        externalId: asString(result.sid || result.id),
+        externalId,
         attempts: attemptNumber,
         lastError: accepted ? null : "Boxfox delivery requires manual review",
         nextRetryAt: null,
@@ -4013,56 +4002,27 @@ async function failBoxfoxOrderSync(order: Order, attemptNumber: number, error: u
 
 async function queueBoxfoxOrderSync(orderId: string) {
     const jobRef = db.collection(COLLECTIONS.deliveryJobs).doc(orderId);
-    const queueResult = await db.runTransaction(async (transaction) => {
-        const snapshot = await transaction.get(jobRef);
-        const existing = (snapshot.data() || {}) as Record<string, unknown>;
-        if (!shouldQueueBoxfoxDeliveryJob(existing)) {
-            return {
-                queued: false,
-                attempts: asNumber(existing.attempts),
-            };
-        }
-
-        const attempts = snapshot.exists ? asNumber(snapshot.get("attempts")) : 0;
-        transaction.set(jobRef, {
-            orderId,
-            provider: "boxfox",
-            status: "queued",
-            externalId: null,
-            attempts,
-            lastError: null,
-            nextRetryAt: new Date().toISOString(),
-            processingLeaseUntil: null,
-            createdAt: snapshot.exists ? snapshot.get("createdAt") || serverTimestamp() : serverTimestamp(),
-            updatedAt: serverTimestamp(),
-        }, { merge: true });
-
-        return {
-            queued: true,
-            attempts,
+    const orderRef = db.collection(COLLECTIONS.orders).doc(orderId);
+    await db.runTransaction(async transaction => {
+        const [job, current] = await Promise.all([transaction.get(jobRef), transaction.get(orderRef)]);
+        if (!current.exists || current.get("paymentStatus") !== "paid" || current.get("deliveryOption") !== "delivery"
+            || ["cancelled", "delivered"].includes(current.get("status")) || !shouldQueueBoxfoxDeliveryJob(job.data())) return;
+        const order = mapOrder(orderId, current.data() || {});
+        const attempts = asNumber(job.get("attempts"));
+        const deliveryJob = {
+            provider: "boxfox", status: "queued", externalId: null, attempts, lastError: null,
+            nextRetryAt: new Date().toISOString(), processingLeaseUntil: null,
+            handoff: buildOrderHandoffSnapshot(order, handoffStatusFromDeliveryStatus("queued"),
+                (order.deliveryJob as Record<string, unknown> | null | undefined)?.handoff as Record<string, unknown> | undefined),
+            createdAt: job.get("createdAt") || serverTimestamp(), updatedAt: serverTimestamp(),
         };
+        // A claimable job must never precede the inventory hold visible to cancellation and refunds.
+        transaction.set(jobRef, { orderId, ...deliveryJob }, { merge: true });
+        transaction.set(orderRef, { deliveryJob, updatedAt: serverTimestamp() }, { merge: true });
+        transaction.set(db.collection(COLLECTIONS.orderEvents).doc(newId()), {
+            orderId, type: "delivery_job_queued", payload: { attempts }, createdAt: serverTimestamp(),
+        });
     });
-
-    await syncOrderDeliveryJob(orderId);
-    if (queueResult.queued) {
-        const orderSnapshot = await db.collection(COLLECTIONS.orders).doc(orderId).get();
-        if (orderSnapshot.exists) {
-            const order = mapOrder(orderSnapshot.id, orderSnapshot.data() || {});
-            const handoff = buildOrderHandoffSnapshot(
-                order,
-                handoffStatusFromDeliveryStatus("queued"),
-                (order.deliveryJob as Record<string, unknown> | null | undefined)?.handoff as Record<string, unknown> | null | undefined,
-            );
-            await persistDeliveryJob(orderId, { handoff });
-            await db.collection(COLLECTIONS.orders).doc(orderId).set({
-                deliveryJob: {
-                    handoff,
-                },
-                updatedAt: serverTimestamp(),
-            }, { merge: true });
-        }
-        await writeOrderEvent(orderId, "delivery_job_queued", { attempts: queueResult.attempts });
-    }
 }
 
 function hasBoxfoxSubmission(job: FirebaseFirestore.DocumentSnapshot) {
