@@ -416,6 +416,23 @@ test("legacy favorites migrate with the first addition and update the other tab"
   expect(await page.evaluate(() => localStorage.getItem("reflex:demo:basket:"))).toBeNull();
 });
 
+test("a transient read failure keeps the last visible basket", async ({page}) => {
+  await page.goto("/product/18");
+  await page.getByText("Сагсанд нэмэх").click();
+  await expect(page.getByRole("link",{name:"Сагс (1)"})).toBeVisible();
+  await page.evaluate(() => {
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function() {
+      IDBObjectStore.prototype.get = get;
+      throw new DOMException("Read failed","UnknownError");
+    };
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.getByRole("status")).toHaveText("Сагсыг ачаалж чадсангүй.");
+  await expect(page.getByRole("link",{name:"Сагс (1)"})).toBeVisible();
+  expect((await storedBasket(page)).cart).toHaveLength(1);
+});
+
 test("two stale tabs retain both cart and favorite additions", async ({page,context}) => {
   const second = await context.newPage();
   for (const tab of [page,second]) {

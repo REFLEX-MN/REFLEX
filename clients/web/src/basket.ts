@@ -85,8 +85,8 @@ function decode(key:string, value:unknown): Basket {
 }
 
 export async function readBasket(key:string):Promise<Basket> {
-  try { return decode(key,await (await baskets()).get("baskets",key)); }
-  catch { return {cart:[],favorites:[]}; }
+  const db = await baskets();
+  return decode(key,await db.get("baskets",key));
 }
 
 function committed(key:string) {

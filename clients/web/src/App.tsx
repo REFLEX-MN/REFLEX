@@ -126,7 +126,13 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
   useEffect(() => {
     let current = true;
     const sync = () => {
-      void readBasket(storageKey).then(value => { if (current) setBasket(value); });
+      void readBasket(storageKey).then(value => {
+        if (current) setBasket(value);
+      }).catch(() => {
+        if (!current) return;
+        setBasket(previous => previous ?? {cart:[],favorites:[]});
+        notify("Сагсыг ачаалж чадсангүй.");
+      });
     };
     let channel: BroadcastChannel | undefined;
     try {
