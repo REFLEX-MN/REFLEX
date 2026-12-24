@@ -11,7 +11,7 @@ import { Account, LoginForm } from "./Account";
 import { Cart, CheckoutPage, Orders, OrderDetail } from "./Purchase";
 import { Coupons, Favorites, Home, Shop } from "./Catalog";
 import { ProductDetail } from "./ProductDetail";
-import { placeCheckout } from "./checkout";
+import { placeCheckout, resumeInvoice } from "./checkout";
 import { attachReceipt, attempts, cartLimit, changeCart, editBasket, importGuest, isPaidPurchase, matchesAttempt, mergeLines, readBasket, sameVariant, settleBasket } from "./basket";
 import { MobileHome, MobileShop, MobileSearch, MobileTabs, MobileHeader, usePhone } from "./Mobile";
 import { stock } from "./pricing";
@@ -161,6 +161,11 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
       if (await matchesAttempt(api,uid,order,claim)) return claim.token;
     }
   }
+  function checkoutContext() {
+    if (!uid) throw Error("Нэвтэрнэ үү.");
+    return {api,uid,storageKey,edit,active:() => active.current,
+      remember:(order:Order) => client.setQueryData(["order",uid,order.id],order)};
+  }
   const store: Store = {
     api, phone, searchKey:storageKey + ":search", ...catalog.data, user:profile.data ?? null, coupons:coupons.data ?? [], ...basket,
     login:() => showSignIn(true), loginForCoupon:id => { pendingCoupon.current = id; showSignIn(true); }, notify, refresh:() => client.invalidateQueries(),
@@ -200,13 +205,8 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
       await edit(current => attempts(current).some(a => a.token === token)
         ? settleBasket(attachReceipt(current,order,token),order.id,true) : current);
     },
-    checkout:async (data,direct,checkPrice) => {
-      if (!uid) throw Error("Нэвтэрнэ үү.");
-      return placeCheckout({
-        api,uid,storageKey,edit,checkPrice,active:() => active.current,
-        remember:order => client.setQueryData(["order",uid,order.id],order),
-      },data,direct);
-    },
+    resumeInvoice:id => resumeInvoice(checkoutContext(),id),
+    checkout:(data,direct,checkPrice) => placeCheckout({...checkoutContext(),checkPrice},data,direct),
     toggle:id => {
       void edit(current => {
         const f = current.favorites;

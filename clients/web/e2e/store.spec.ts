@@ -528,6 +528,25 @@ test("manual receipt recovery retires the key before an identical repeat purchas
   await expect(page.locator(".purchase-row")).toHaveCount(2);
 });
 
+test("retrying the original Buy Now page after payment elsewhere returns the paid order",async ({page,context}) => {
+  await page.setViewportSize({width:390,height:844});
+  await page.goto("/product/18");
+  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  await signIn(page);
+  await loseInvoiceResponse(page);
+  const other = await context.newPage();
+  await other.goto("/orders");
+  await other.locator(".purchase-row").first().click();
+  await other.getByText("Туршилтаар төлөх").click();
+  await expect(other.getByText("Захиалгын явц")).toBeVisible();
+  await page.reload();
+  await page.getByText("QPay-аар төлөх").click();
+  await expect(page).toHaveURL(other.url());
+  await expect(page.getByText("Захиалгын явц")).toBeVisible();
+  await page.goto("/orders");
+  await expect(page.locator(".purchase-row")).toHaveCount(1);
+});
+
 test("a paid direct order with a lost response does not capture the next purchase",async ({page}) => {
   await page.setViewportSize({width:390,height:844});
   async function pickup() {

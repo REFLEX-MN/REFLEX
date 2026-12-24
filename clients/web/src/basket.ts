@@ -5,7 +5,11 @@ import type { Checkout, Line, StoreApi } from "./types";
 
 const receipt = z.object({id:z.string(), items:CheckoutItemRequestSchema.array(), createdAt:z.string()});
 const tracking = z.object({token:z.string(),items:CheckoutItemRequestSchema.array()});
-const attempt = tracking.extend({hash:z.string().optional()});
+// Basket edits shrink the cleanup quantities. Keep the original lines and
+// coupon IDs separately for resuming an order without a new quote.
+const originalLines = QPayCheckoutRequestSchema.pick({items:true,couponIds:true});
+export const retryRecord = z.object({token:z.string(),hash:z.string(),original:originalLines});
+const attempt = tracking.extend({hash:z.string().optional(),original:originalLines.optional()});
 const saved = z.object({
   cart: CheckoutItemRequestSchema.array(), favorites: z.string().array(),
   preparing: tracking.optional(),
@@ -46,12 +50,12 @@ export function changeCart(basket:Basket, cart:Line[]): Basket {
 }
 
 // Preserve edits to the previous attempt until we know whether this is a replay.
-export function trackCheckout(basket:Basket, key:string, hash?:string): Basket {
+export function trackCheckout(basket:Basket, key:string, hash?:string, original?:z.infer<typeof originalLines>): Basket {
   if (!basket.preparing) throw Error("Захиалгыг дахин шалгана уу.");
   // A lost response can precede the order becoming visible. Keep each
   // unresolved claim until it is reconciled or its original units are gone.
   const prior = attempts(basket);
-  const submitting = prior.find(a => a.token === key) ?? {token:key,items:basket.preparing.items,hash};
+  const submitting = prior.find(a => a.token === key) ?? {token:key,items:basket.preparing.items,hash,original};
   const interrupted = prior.filter(a => a.token !== key && a.hash && a.items.length);
   return {...basket,preparing:undefined,submitting,interrupted};
 }

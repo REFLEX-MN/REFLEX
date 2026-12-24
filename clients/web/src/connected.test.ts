@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connected } from "./connected";
-import { placeCheckout } from "./checkout";
-import type { Basket } from "./basket";
+import { placeCheckout, resumeInvoice } from "./checkout";
+import { checkoutHash, type Basket } from "./basket";
+import type { Checkout } from "./types";
+import type { Order } from "@reflex/contracts";
 
-const {hosts, send} = vi.hoisted(() => ({hosts:new Set<HTMLElement>(), send:vi.fn()}));
+const {hosts, send, auth} = vi.hoisted(() => ({
+  hosts:new Set<HTMLElement>(), send:vi.fn(),
+  auth:{currentUser:{uid:"owner",getIdToken:async () => "test-token"}},
+}));
 vi.mock("firebase/app", () => ({initializeApp: () => ({})}));
 vi.mock("firebase/auth", () => ({
   RecaptchaVerifier: class {
@@ -14,7 +19,7 @@ vi.mock("firebase/auth", () => ({
     clear() {}
   },
   signInWithPhoneNumber: send,
-  getAuth: () => ({currentUser:{uid:"owner",getIdToken: async () => "test-token"}}),
+  getAuth: () => auth,
 }));
 vi.mock("firebase/app-check", () => ({
   initializeAppCheck: () => ({}), ReCaptchaV3Provider: class {},
@@ -27,6 +32,9 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+  auth.currentUser = {uid:"owner",getIdToken:async () => "test-token"};
+  vi.stubGlobal("window",{confirm:vi.fn(() => true)});
+  vi.stubGlobal("navigator",{locks:{request:(_key:string,_options:unknown,run:(lock:object) => unknown) => run({})}});
   for (const key of ["API_BASE","FIREBASE_API_KEY","FIREBASE_AUTH_DOMAIN","FIREBASE_PROJECT_ID","FIREBASE_APP_ID"]) {
     vi.stubEnv("VITE_"+key, "https://example.invalid");
   }
@@ -65,7 +73,6 @@ test("a failed App Check token leaves public browsing available and blocks prote
 });
 
 test("a fresh rejection allows edits but a lost response requires the original key", async () => {
-  vi.stubGlobal("navigator",{locks:{request:(_key:string,_options:unknown,run:(lock:object) => unknown) => run({})}});
   const keys:string[] = [];
   const fetch = vi.fn(async (_url:string,init:RequestInit) => {
     if (init.method === "GET") return Response.json([]);
@@ -137,6 +144,15 @@ test("an account switch during checkout cannot authorize the first shopper's ord
     items:[{productId:"jacket",size:"M",quantity:1}],deliveryOption:"pickup",notes:"private",
   }, "key", "previous-shopper")).rejects.toThrow("Нэвтрэлт өөрчлөгдсөн");
   await expect(api.addresses([], "previous-shopper",[])).rejects.toThrow("Нэвтрэлт өөрчлөгдсөн");
+  const token = vi.fn(async () => {
+    auth.currentUser = {uid:"successor",getIdToken:async () => "other-token"};
+    return "first-token";
+  });
+  auth.currentUser.getIdToken = token;
+  await expect(api.checkout({
+    items:[{productId:"jacket",size:"M",quantity:1}],deliveryOption:"pickup",notes:"private",
+  }, "key", "owner")).rejects.toThrow("Нэвтрэлт өөрчлөгдсөн");
+  expect(token).toHaveBeenCalledOnce();
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -164,4 +180,65 @@ test("identical orders from another checkout cannot match, even when clocks diff
     fields.userId = "other";
     expect(await matchesAttempt(api,"owner",order,attempt)).toBe(false);
   } finally { vi.doUnmock("firebase/firestore/lite"); }
+});
+
+function interruptedCheckout() {
+  const items = [{productId:"jacket",size:"M",quantity:1}];
+  let basket:Basket = {cart:items,favorites:[]};
+  const api = connected();
+  api.orders = async () => [];
+  const context = {
+    api,uid:"owner",storageKey:"test",active:() => true,remember:vi.fn(),checkPrice:vi.fn(),
+    edit:async (update:(value:Basket) => Basket) => basket = update(basket),
+  };
+  const data:Checkout = {items,deliveryOption:"pickup",deliveryAddress:null,notes:"private-buyer-note",couponIds:["held"]};
+  return {context,data,read:() => basket};
+}
+
+test("declining invoice replacement or failing to get a token leaves no fresh claim",async () => {
+  const {context,data,read} = interruptedCheckout();
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch",fetch);
+  vi.mocked(window.confirm).mockReturnValueOnce(false);
+  await expect(placeCheckout(context,data,false)).rejects.toMatchObject({code:"checkout_declined"});
+  expect(read().submitting).toBeUndefined();
+  auth.currentUser.getIdToken = async () => { throw Error("offline"); };
+  await expect(placeCheckout(context,data,false)).rejects.toThrow("offline");
+  expect(read().submitting).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test.each([false,"original-tab"] as const)("resume a reserved coupon without re-quoting, direct entry %s",async direct => {
+  const {context,data,read} = interruptedCheckout();
+  const {api} = context;
+  const storage = {
+    getItem(key:string):string | null { return Reflect.get(this,key) ?? null; },
+    setItem(key:string,value:string) { Reflect.set(this,key,value); },
+  };
+  vi.stubGlobal("sessionStorage",storage);
+  const quote = vi.fn().mockRejectedValue(Error("coupon_in_use"));
+  api.quote = quote;
+  const checkout = vi.fn(api.checkout);
+  api.checkout = checkout;
+  vi.stubGlobal("fetch",vi.fn(async () => Response.json({code:"qpay_unavailable"},{status:503})));
+  await expect(placeCheckout(context,data,direct)).rejects.toMatchObject({code:"qpay_unavailable"});
+  const [body,key] = checkout.mock.calls[0];
+  const pending = {id:"saved",userId:"owner",paymentMethod:"qpay",paymentStatus:"pending",
+    status:"pending",notes:body.notes,deliveryOption:"pickup",createdAt:"2026-01-01T00:00:00Z"} as Order;
+  api.order = async () => pending;
+  const hash = await checkoutHash(body);
+  api.originalDelivery = vi.fn(async () => ({deliveryAddress:null,notes:body.notes}));
+  vi.mocked(api.originalDelivery).mockResolvedValueOnce({deliveryAddress:null,notes:"changed"});
+  await expect(resumeInvoice(context,pending.id)).rejects.toMatchObject({code:"checkout_mismatch"});
+  expect(checkout).toHaveBeenCalledTimes(1);
+  const resumed = {...pending,paymentStatus:"awaiting_payment" as const};
+  checkout.mockResolvedValueOnce(resumed);
+  await expect(resumeInvoice(context,pending.id)).resolves.toEqual(resumed);
+  expect(api.originalDelivery).toHaveBeenCalledWith(pending.id,"owner",key,hash);
+  expect(quote).not.toHaveBeenCalled();
+  expect(checkout).toHaveBeenCalledTimes(2);
+  expect(checkout.mock.calls[1].slice(0,3)).toEqual([body,key,"owner"]);
+  expect(body.couponIds).toEqual(["held"]);
+  expect(JSON.stringify([storage,read()])).not.toContain("private-buyer-note");
+  expect(read().pending?.[0]?.id).toBe(direct ? undefined : pending.id);
 });

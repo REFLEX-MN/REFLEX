@@ -132,7 +132,7 @@ function addressText(a: Address) {
 
 export function CheckoutPage() {
   const { user, cart:basket, api, coupons, refresh, checkout, products, saveAddresses } = useStore();
-  const {state} = useLocation();
+  const {state,key:entry} = useLocation();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   // A direct purchase only quotes the selected variant. Never fall back to
@@ -165,7 +165,7 @@ export function CheckoutPage() {
     retry: false,
   });
   const order = useMutation({
-    mutationFn: (data: Checkout) => checkout(data,direct,() => {
+    mutationFn: (data: Checkout) => checkout(data,direct && entry,() => {
       if (cartPrices(products,data.items).some((amount,i) => amount !== prices[i])) {
         void refresh();
         throw Error("Үнэ өөрчлөгдлөө. Захиалгын дүнг дахин шалгана уу.");
@@ -226,7 +226,7 @@ export function CheckoutPage() {
         {quote.error && <><p className="error">{quote.error.message}</p>
           <button className="secondary" onClick={() => { setCoupons(undefined); void quote.refetch(); }}>Дахин тооцоолох</button></>}
         {order.error && <p className="error" role="alert">{order.error.message}</p>}
-        {order.error instanceof RequestError && order.error.code === "basket_order_unresolved" &&
+        {(order.error || quote.error) && !(order.error instanceof RequestError && order.error.orderId) &&
           <Link className="secondary" to="/orders">Захиалгуудыг харах</Link>}
         {order.error instanceof RequestError && order.error.orderId &&
           <Link className="secondary" to={"/orders/" + encodeURIComponent(order.error.orderId)}>Өмнөх захиалгыг харах</Link>}
@@ -316,12 +316,13 @@ function PaymentLinks({ order }: { order: Order }) {
 }
 
 export function OrderDetail() {
-  const { api, user, refresh, recoveryKey, canRecover, recover } = useStore();
+  const { api, user, refresh, recoveryKey, canRecover, recover, resumeInvoice } = useStore();
   const { id = "" } = useParams();
   const client = useQueryClient();
   const key = ["order", user?.id, id];
   const action = useMutation({
-    mutationFn: async (type: "cancel" | "archive" | "unarchive" | "pay") => {
+    mutationFn: async (type: "cancel" | "archive" | "unarchive" | "pay" | "resume") => {
+      if (type === "resume") return resumeInvoice(id);
       if (type !== "pay") return api.orderAction(id, type);
       if (!api.demo || !api.simulatePayment) throw new Error("Туршилтын горим идэвхгүй байна");
       return api.simulatePayment(id);
@@ -337,7 +338,7 @@ export function OrderDetail() {
     queryKey: key,
     queryFn: async () => {
       const previous = client.getQueryData<Order>(key);
-      if (previous && awaiting(previous)) return api.payment(id);
+      if (previous && awaiting(previous) && previous.paymentSession?.invoiceId) return api.payment(id);
       return api.order(id);
     },
     refetchInterval: ({ state: { data } }) => {
@@ -384,7 +385,12 @@ export function OrderDetail() {
           </button>
           {recovery.error && <p role="alert">{recovery.error.message}</p>}
         </>}
-        {waiting && <>
+        {waiting && !o.paymentSession?.invoiceId && !api.demo ? <>
+          <p>Нэхэмжлэх үүсээгүй байна.</p>
+          {/\[WEB-[A-F0-9]{20}\]$/.test(o.notes ?? "") &&
+            <button className="primary" disabled={busy} onClick={() => action.mutate("resume")}>Анхны дүн, купоноор үргэлжлүүлэх</button>}
+          <button className="secondary" disabled={busy} onClick={() => void query.refetch()}>Шинэчлэх</button>
+        </> : waiting && <>
           {expires && <p className="muted">Төлөх хугацаа · {date(expires)}</p>}
           {api.demo ? <>
             <p>Туршилтын төлбөр. Мөнгө шилжихгүй.</p>
@@ -406,6 +412,8 @@ export function OrderDetail() {
         {!waiting && <button className="secondary" disabled={busy} onClick={() => void query.refetch()}>Шинэчлэх</button>}
         {o.status === "delivered" && <button disabled={busy} onClick={() => action.mutate(archive)}>
           {o.customerArchivedAt ? "Архиваас сэргээх" : "Архивлах"}</button>}
+        {action.error instanceof RequestError && action.error.orderId &&
+          <Link to={"/orders/" + encodeURIComponent(action.error.orderId)}>Өмнөх захиалгыг харах</Link>}
         {(query.error || action.error) && <p className="error">{query.error?.message ?? action.error?.message}</p>}
         <h2>{o.deliveryOption === "pickup" ? "Дэлгүүрээс авах" : "Хүргэлтийн хаяг"}</h2>
         {o.deliveryAddress && <p>{addressText(o.deliveryAddress)}</p>}

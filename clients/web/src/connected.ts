@@ -42,7 +42,7 @@ export function connected(): StoreApi {
   });
   const id = encodeURIComponent;
 
-  async function request<T extends z.ZodTypeAny>(path: string, schema: T, method = "GET", data?: unknown, key?: string, expectedUid?: string): Promise<z.output<T>> {
+  async function request<T extends z.ZodTypeAny>(path: string, schema: T, method = "GET", data?: unknown, key?: string, expectedUid?: string, dispatched?: () => void): Promise<z.output<T>> {
     const headers = new Headers();
     if (data !== undefined) headers.set("Content-Type", "application/json");
     if (key) headers.set("Idempotency-Key", key);
@@ -54,12 +54,25 @@ export function connected(): StoreApi {
     const publicRead = method === "GET" && (path.startsWith("catalog/") || path.startsWith("delivery/metadata/"));
     if (check && !publicRead) headers.set("X-Firebase-AppCheck", (await getToken(check)).token);
     if (auth.currentUser !== viewer) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
-    const res = await fetch(base + "/v1/" + path, {method, headers, body: JSON.stringify(data)});
+    const response = fetch(base + "/v1/" + path, {method, headers, body: JSON.stringify(data)});
+    dispatched?.();
+    const res = await response;
     if (!res.ok) {
       const error = await res.json().catch(() => null);
       throw new RequestError(error?.code, typeof error?.details?.orderId === "string" ? error.details.orderId : undefined);
     }
     return schema.parse(await res.json());
+  }
+
+  async function verifiedOrder(orderId:string,uid:string,key:string,hash:string) {
+    const owner = auth.currentUser;
+    if (owner?.uid !== uid) return;
+    const {getFirestore,doc,getDoc} = await import("firebase/firestore/lite");
+    const reference = await checkoutReference(key);
+    const snapshot = await getDoc(doc(getFirestore(app),"orders",orderId));
+    if (auth.currentUser === owner && snapshot.get("userId") === uid &&
+        snapshot.get("notes")?.split("\n").at(-1) === reference &&
+        snapshot.get("checkoutRequestHash") === hash) return snapshot;
   }
 
   return {
@@ -125,19 +138,19 @@ export function connected(): StoreApi {
     claim: coupon => request("coupons/" + id(coupon) + "/claim", CouponSchema, "POST"),
     quote: async data => mobile ? mobileQuote(products, data)
       : request("orders/quote", OrderQuoteResponseSchema, "POST", data),
-    checkout: (data, key, uid) => {
+    checkout: (data, key, uid, dispatched) => {
       const body = checkoutBody(data);
-      return request("orders/checkout/qpay", OrderSchema, "POST", body, key, uid);
+      return request("orders/checkout/qpay", OrderSchema, "POST", body, key, uid, dispatched);
     },
     async verifyCheckout(orderId,uid,key,hash) {
-      const owner = auth.currentUser;
-      if (owner?.uid !== uid) return false;
-      const {getFirestore,doc,getDoc} = await import("firebase/firestore/lite");
-      const reference = await checkoutReference(key);
-      const snapshot = await getDoc(doc(getFirestore(app),"orders",orderId));
-      return auth.currentUser === owner && snapshot.get("userId") === uid &&
-        snapshot.get("notes")?.split("\n").at(-1) === reference &&
-        snapshot.get("checkoutRequestHash") === hash;
+      return !!await verifiedOrder(orderId,uid,key,hash);
+    },
+    async originalDelivery(orderId,uid,key,hash) {
+      const snapshot = await verifiedOrder(orderId,uid,key,hash);
+      if (!snapshot) throw new RequestError("checkout_mismatch");
+      // The API may reformat a delivery address for display. Only the exact
+      // values saved with the order can reproduce its original request hash.
+      return {deliveryAddress:snapshot.get("deliveryAddress"),notes:snapshot.get("notes")};
     },
     orders: archived => request("orders" + (archived ? "?archived=true" : ""), OrderSchema.array()),
     order: order => request("orders/" + id(order), OrderSchema),

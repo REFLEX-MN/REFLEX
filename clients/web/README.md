@@ -39,17 +39,19 @@ Address edits use an owner-authenticated Firestore transaction on the same user 
 
 Basket edits, favorites and guest transfers use IndexedDB transactions across tabs. The first successful write migrates an older localStorage basket. Other tabs refresh on a broadcast or when they regain focus.
 
-If checkout loses its response, open Orders before submitting again. Pay or cancel any existing QPay invoice there. For an exact retry, keep the same items, address, notes and coupons.
+If checkout loses its response, open Orders before submitting again. If the order is paid, use its receipt and do not submit again. Pay or cancel an open invoice there. If the order was saved without an invoice, open it and choose **Анхны дүн, купоноор үргэлжлүүлэх** to resume with its original coupons. The store verifies the saved request against the owner’s order before retrying. If no order is visible yet, retry the original checkout with the same items, address, notes and coupons.
 
 - For a basket purchase, retry in the same browser profile. While the original order is unresolved, the store blocks a changed checkout that includes its remaining items. Once payment is confirmed, the receipt offers basket cleanup if the account, web reference and server request fingerprint match the saved attempt.
-- For Buy Now and direct pickup, retry in the original tab. The retry key lives in that tab’s session storage. If the tab is gone, use the existing order in Orders. A new tab can start a separate purchase.
+- For Buy Now and direct pickup, retry on the original checkout page in the original tab. Starting Buy Now again is a new purchase. The retry key lives in that tab’s session storage. If the tab is gone, use the existing order in Orders. A new tab can start a separate purchase.
 
-Connected purchases append a public reference to order notes, which can also appear in courier memos. This distinguishes identical purchases without exposing the retry key or depending on the device clock. The browser stores a digest of the checkout request without saving the address or notes in the retry record.
+Connected purchases append a public reference to order notes, which can also appear in courier memos. This distinguishes identical purchases without exposing the retry key or depending on the device clock. The retry record contains the request digest, original items and coupon IDs. The address and notes stay out of browser retry storage.
+
+The store checks for open invoices before submitting. The shared API may cancel an unpaid invoice created on another device after this check, even if the new invoice fails. Connected checkout asks the shopper to accept this possibility before proceeding.
 
 Choose the checkout mode to match the API deployment.
 
-- `VITE_CHECKOUT_MODE=quote` uses server quotes and coupons.
-- `VITE_CHECKOUT_MODE=mobile` matches mobile deployments that predate those endpoints. The cart estimates delivery at 6,000₮ and pickup at zero. The server prices the QPay invoice. The site never switches to local estimates after a failed server quote.
+- `VITE_CHECKOUT_MODE=quote` uses server quotes and coupons. If a quote fails, the phone cart can still show a local subtotal and delivery estimate alongside the error. A new checkout requires a successful quote.
+- `VITE_CHECKOUT_MODE=mobile` matches mobile deployments that predate those endpoints. The cart estimates delivery at 6,000₮ and pickup at zero. The server prices the QPay invoice.
 
 Connected mode uses Firebase SMS sign-in and real QPay invoices. It contains no simulated payment action. Use a test environment to verify SMS, App Check, bank app links, webhook confirmation and delivery before launch. Search and filters operate on up to 500 catalog items returned by the API. Cart and favorites are local to each browser. Notifications appear in the account inbox. The mobile installation endpoint supports iOS and Android only.
 

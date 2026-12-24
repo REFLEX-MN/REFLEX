@@ -184,7 +184,8 @@ export function createDemoApi(catalog: Catalog): StoreApi {
       return coupon;
     }),
     quote: async request => calculate(catalog, load(), request).quote,
-    checkout: async (request, key, owner) => change(a => {
+    checkout: async (request, key, owner, dispatched) => change(a => {
+      dispatched?.();
       if (a.profile.id !== owner) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
       const previous = a.attempts.find(attempt => attempt.key === key);
       if (previous) {
