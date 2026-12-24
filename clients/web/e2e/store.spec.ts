@@ -161,7 +161,7 @@ test("phone pickup buys only the selected variant and leaves the existing basket
   await page.setViewportSize({width:390,height:844});
   await page.goto("/product/18");
   await page.getByText("Сагсанд нэмэх").click();
-  await expect(page.getByRole("link",{name:"Сагс (1)"})).toBeVisible();
+  await expect(page.getByRole("link",{name:"Сагс харах →"})).toBeVisible();
   await page.goto("/product/30");
   await page.getByText("Шууд авах").click();
   await expect(page.getByRole("alert")).toHaveText("Хэмжээ сонгоно уу.");
