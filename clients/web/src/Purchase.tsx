@@ -36,12 +36,8 @@ function Summary({ quote }: { quote: OrderQuoteResponse }) {
 }
 
 function CartLines({ editable = false, items }: { editable?: boolean; items?:Line[] }) {
-  const { cart:basket, products, setCart } = useStore();
+  const { cart:basket, products, changeLine } = useStore();
   const cart = items ?? basket;
-  function change(item: Line, quantity: number) {
-    setCart(quantity === 0 ? cart.filter(i => i !== item)
-      : cart.map(i => i === item ? { ...i, quantity } : i));
-  }
   return <div>{cart.map(item => {
     const { productId, size, color, quantity } = item;
     const product = products.find(p => p.id === productId);
@@ -58,10 +54,10 @@ function CartLines({ editable = false, items }: { editable?: boolean; items?:Lin
         {eta && <p>Урьдчилсан захиалга · {eta.etaMinDays}–{eta.etaMaxDays} хоног</p>}
         {available < count && <p className="error">Үлдэгдэл хүрэлцэхгүй байна</p>}
         {editable && <div className="purchase-stepper">
-          <button aria-label="Хасах" disabled={quantity === 1} onClick={() => change(item, quantity - 1)}><Minus size={15}/></button>
+          <button aria-label="Хасах" disabled={quantity === 1} onClick={() => changeLine(item,-1)}><Minus size={15}/></button>
           <span>{quantity}</span>
-          <button aria-label="Нэмэх" disabled={quantity >= 10 || count >= available} onClick={() => change(item, quantity + 1)}><Plus size={15}/></button>
-          <button aria-label="Устгах" onClick={() => change(item, 0)}><Trash2 size={16}/></button>
+          <button aria-label="Нэмэх" disabled={quantity >= 10 || count >= available} onClick={() => changeLine(item,1)}><Plus size={15}/></button>
+          <button aria-label="Устгах" onClick={() => changeLine(item,0)}><Trash2 size={16}/></button>
         </div>}
       </div>
       {product && <strong>{money(price(product) * quantity)}</strong>}
@@ -323,7 +319,7 @@ function PaymentLinks({ order }: { order: Order }) {
 }
 
 export function OrderDetail() {
-  const { api, user, refresh } = useStore();
+  const { api, user, refresh, recoveryKey, canRecover, recover } = useStore();
   const { id = "" } = useParams();
   const client = useQueryClient();
   const key = ["order", user?.id, id];
@@ -355,6 +351,12 @@ export function OrderDetail() {
     retry: false,
   });
   const o = query.data;
+  const match = useQuery({
+    queryKey:["recover",user?.id,id,recoveryKey],
+    enabled:!!recoveryKey && o?.paymentStatus === "paid",
+    queryFn:() => canRecover(o!),retry:false,
+  });
+  const recovery = useMutation({mutationFn:recover});
   if (!o) return <section className="purchase">
     {query.error ? <><p className="error">{query.error.message}</p>
       <button className="secondary" onClick={() => void query.refetch()}>Дахин оролдох</button></> : "Уншиж байна…"}
@@ -371,6 +373,12 @@ export function OrderDetail() {
       <div className="purchase-stack">
         <div>Захиалгын дугаар <b>#{o.id}</b><p className="muted">{date(o.createdAt)}</p></div>
         <div role="status">{payments[o.paymentStatus]} · <b>{money(o.total)}</b></div>
+        {o.paymentStatus === "paid" && recoveryKey && match.data && <>
+          <button className="secondary" disabled={recovery.isPending} onClick={() => recovery.mutate(o)}>
+            Төлсөн барааг сагснаас хасах
+          </button>
+          {recovery.error && <p role="alert">{recovery.error.message}</p>}
+        </>}
         {waiting && <>
           {expires && <p className="muted">Төлөх хугацаа · {date(expires)}</p>}
           {api.demo ? <>

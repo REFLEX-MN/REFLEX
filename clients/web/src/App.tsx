@@ -4,13 +4,14 @@ import { QueryClient, QueryClientProvider, useQueries, useQuery, useQueryClient 
 import { Heart, Search, ShoppingBag, UserRound } from "lucide-react";
 import { StoreContext, useStore, type Store } from "./store";
 import { AddressConflict } from "./addresses";
+import type { Basket } from "./basket";
 import type { StoreApi } from "./types";
 import { Account, LoginForm } from "./Account";
 import { Cart, CheckoutPage, Orders, OrderDetail } from "./Purchase";
 import { Coupons, Favorites, Home, Shop } from "./Catalog";
 import { ProductDetail } from "./ProductDetail";
 import { RequestError } from "./requestError";
-import { attachReceipt, cartLimit, changeCart, importGuest, mergeLines, readBasket, settleBasket, trackCheckout } from "./basket";
+import { attachReceipt, cartLimit, changeCart, checkoutHash, editBasket, importGuest, matchesAttempt, mergeLines, readBasket, sameVariant, settleBasket, trackCheckout } from "./basket";
 import { MobileHome, MobileShop, MobileSearch, MobileTabs, MobileHeader, usePhone } from "./Mobile";
 import { stock } from "./pricing";
 
@@ -59,16 +60,16 @@ function Authorized() {
 type SessionProps = {
   api: StoreApi;
   uid: string | null;
+  prefix: string;
   storageKey: string;
   migrationWarning: string;
   pendingCoupon: React.RefObject<string | null>;
 };
 
-function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionProps) {
+function Shell({api, uid, prefix, storageKey, migrationWarning, pendingCoupon}: SessionProps) {
   const phone = usePhone();
   const client = useQueryClient();
   const [basket, setBasket] = useState(() => readBasket(storageKey));
-  const latestBasket = useRef(basket);
   const active = useRef(true);
   useLayoutEffect(() => {
     active.current = true;
@@ -77,13 +78,9 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
   const [signIn, showSignIn] = useState(false);
   const [message, notify] = useState("");
   const {pathname} = useLocation();
-  const save = useCallback((next: typeof basket) => {
-    if (!active.current) return;
-    latestBasket.current = next;
-    setBasket(next);
-    try { localStorage.setItem(storageKey, JSON.stringify(next)); }
-    catch { notify("Браузерт хадгалах боломжгүй байна."); }
-  }, [storageKey]);
+  const edit = useCallback((update:(current:Basket) => Basket) =>
+    editBasket(prefix,storageKey,() => active.current,update,setBasket),[prefix,storageKey]);
+  const warn = useCallback(() => notify("Сагсыг хадгалах боломжгүй байна."),[]);
   // A second checkout can finish while the first receipt is still refreshing.
   // Observe both until each settles, including after a reload.
   const receipts = useQueries({queries:(basket.pending ?? []).map(order => ({
@@ -97,13 +94,10 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
     (data.status === "cancelled" || !["pending","awaiting_payment"].includes(data.paymentStatus)))?.data;
   useEffect(() => {
     if (!settled) return;
-    const latest = latestBasket.current;
     const paid = settled.paymentStatus === "paid";
-    const next = settleBasket(latest,settled.id,paid);
-    if (next === latest) return;
-    save(next);
-    if (paid) notify("Захиалга амжилттай!");
-  }, [settled,basket,save]);
+    void edit(current => settleBasket(current,settled.id,paid))
+      .then(() => { if (paid) notify("Захиалга амжилттай!"); }).catch(warn);
+  }, [settled,edit,warn]);
   const catalog = useQuery({queryKey:["catalog"], queryFn:api.catalog, staleTime:60000});
   const profile = useQuery({queryKey:["profile",uid], queryFn:api.profile, enabled:!!uid});
   const coupons = useQuery({queryKey:["coupons",uid], queryFn:api.coupons});
@@ -133,8 +127,7 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
   useEffect(() => {
     const sync = (event: StorageEvent) => {
       if (event.key !== storageKey) return;
-      latestBasket.current = readBasket(storageKey);
-      setBasket(latestBasket.current);
+      setBasket(readBasket(storageKey));
     };
     window.addEventListener("storage",sync);
     return () => window.removeEventListener("storage",sync);
@@ -163,60 +156,97 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
       }
       void client.invalidateQueries({queryKey:key});
     },
-    setCart:cart => save(changeCart(basket,cart)),
+    changeLine:(item,delta) => {
+      void edit(current => {
+        const line = current.cart.find(other => sameVariant(item,other));
+        if (!line) return current;
+        const cart = current.cart.filter(i => i !== line);
+        if (delta === 0) return changeCart(current,cart);
+        const quantity = line.quantity + delta;
+        const product = store.products.find(p => p.id === item.productId);
+        const other = cart.reduce((n,i) => n + (i.productId === item.productId && i.size === item.size ? i.quantity : 0),0);
+        if (quantity < 1 || (delta > 0 && (!product || other + quantity > Math.min(10,stock(product,item.size))))) return current;
+        return changeCart(current,current.cart.map(i => i === line ? {...line,quantity} : i));
+      }).catch(warn);
+    },
+    recoveryKey:basket.submitting?.items.length ? basket.submitting.token : undefined,
+    canRecover:order => uid && order.paymentStatus === "paid"
+      ? matchesAttempt(api,uid,order,basket.submitting) : Promise.resolve(false),
+    recover:async order => {
+      const token = basket.submitting?.token;
+      if (!token || !await store.canRecover(order)) throw Error("Захиалгыг дахин шалгана уу.");
+      await edit(current => current.submitting?.token === token
+        ? settleBasket(attachReceipt(current,order),order.id,true) : current);
+    },
     beginCheckout:async (data,direct) => {
-      const items = direct ? null : data.items;
-      const current = latestBasket.current;
+      if (!uid) throw Error("Нэвтэрнэ үү.");
       const token = crypto.randomUUID();
-      // Follow edits during preflight without resetting a previous retry key.
-      if (items) save({...current,preparing:{token,items}});
-      const checkEarlier = async (replacementId?:string) => {
-        for (const receipt of current.pending ?? []) {
-          if (receipt.id === replacementId) continue;
-          const earlier = await api.order(receipt.id);
-          if (earlier.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
-          client.setQueryData(["order",uid,earlier.id],earlier);
-          if (earlier.paymentStatus === "paid") throw new RequestError("earlier_order_paid",earlier.id);
+      // Capture edits before any checkout I/O. A later direct order must never
+      // qualify for manual recovery of an earlier unacknowledged basket.
+      const current = direct ? await edit(b => b.submitting ?
+        {...b,submitting:{...b.submitting,hash:undefined}} : b) : await edit(b => {
+        if (JSON.stringify(b.cart) !== JSON.stringify(data.items)) throw Error("Сагс өөрчлөгдсөн байна. Дахин шалгана уу.");
+        return {...b,preparing:{token,items:data.items}};
+      });
+      // Resolve the existing invoice first, so no second payable invoice can be created.
+      if (!direct) for (const receipt of current.pending ?? []) {
+        const earlier = await api.order(receipt.id);
+        if (earlier.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+        client.setQueryData(["order",uid,earlier.id],earlier);
+        if (earlier.paymentStatus === "paid") throw new RequestError("earlier_order_paid",earlier.id);
+        if (earlier.status !== "cancelled" && ["pending","awaiting_payment"].includes(earlier.paymentStatus)) {
+          throw new RequestError("earlier_order_open",earlier.id);
         }
-      };
-      if (items) await checkEarlier();
-      // Only the active session may store a retry key. Never persist the address or notes.
-      const bytes = new TextEncoder().encode(JSON.stringify([uid,data,direct]));
-      const signature = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).join(".");
-      if (!active.current) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
-      const latest = latestBasket.current;
-      if (items && latest.preparing?.token !== token) throw Error("Захиалгыг дахин шалгана уу.");
+      }
+      const hash = await checkoutHash(data);
+      const signature = JSON.stringify([uid,direct,hash]);
       const previous = sessionStorage.getItem("checkout-key");
       const key = previous && sessionStorage.getItem("checkout-signature") === signature ? previous : token;
+      const attempt = current.submitting;
+      if (!direct && attempt?.hash && attempt.items.length && attempt.token !== key) {
+        for (const earlier of await api.orders(false)) {
+          if (earlier.status === "cancelled" || !["paid","pending","awaiting_payment"].includes(earlier.paymentStatus)) continue;
+          if (await matchesAttempt(api,uid,earlier,attempt)) {
+            throw new RequestError(earlier.paymentStatus === "paid" ? "earlier_order_paid" : "earlier_order_open",earlier.id);
+          }
+        }
+      }
+      if (!active.current) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+      if (!direct) await edit(latest => {
+        if (latest.preparing?.token !== token) throw Error("Захиалгыг дахин шалгана уу.");
+        return trackCheckout(latest,key,hash);
+      });
       sessionStorage.setItem("checkout-key",key);
       sessionStorage.setItem("checkout-signature",signature);
-      if (items) save(trackCheckout(latest,key));
       return {key,complete:async order => {
-        const latest = latestBasket.current;
         if (!active.current || order.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
-        if (!items || latest.submitting?.token !== key) return;
-        save(attachReceipt(latest,order));
-        // If payment arrived between preflight and invoice creation, do not
-        // send the shopper straight to another payment screen.
-        await checkEarlier(order.id);
+        if (!direct) await edit(latest => latest.submitting?.token === key ? attachReceipt(latest,order) : latest);
       }};
     },
     toggle:id => {
-      const f = basket.favorites;
-      save({...basket, favorites:f.includes(id) ? f.filter(i => i !== id) : [...f,id]});
+      void edit(current => {
+        const f = current.favorites;
+        return {...current,favorites:f.includes(id) ? f.filter(i => i !== id) : [...f,id]};
+      }).catch(warn);
     },
-    add:item => {
-      const product = store.products.find(p => p.id === item.productId);
-      const quantity = basket.cart.reduce((sum,line) => sum + (line.productId === item.productId && line.size === item.size ? line.quantity : 0),item.quantity);
-      if (!product || quantity > Math.min(stock(product,item.size),10)) {
-        notify("Боломжит тоо ширхэгээс хэтэрсэн байна.");
-        return false;
-      }
-      const cart = mergeLines(basket.cart,item);
-      if (cart.length > cartLimit) { notify("Сагс дүүрсэн байна."); return false; }
-      store.setCart(cart);
-      notify("Сагсанд нэмэгдлээ");
-      return true;
+    add:async item => {
+      let added = false;
+      try {
+        await edit(current => {
+          const product = store.products.find(p => p.id === item.productId);
+          const quantity = current.cart.reduce((sum,line) => sum + (line.productId === item.productId && line.size === item.size ? line.quantity : 0),item.quantity);
+          if (!product || quantity > Math.min(stock(product,item.size),10)) {
+            notify("Боломжит тоо ширхэгээс хэтэрсэн байна.");
+            return current;
+          }
+          const cart = mergeLines(current.cart,item);
+          if (cart.length > cartLimit) { notify("Сагс дүүрсэн байна."); return current; }
+          added = true;
+          return changeCart(current,cart);
+        });
+      } catch { warn(); return false; }
+      if (added) notify("Сагсанд нэмэгдлээ");
+      return added;
     },
   };
   // The challenge iframe is attached to document.body, outside a modal's interactive layer.
@@ -273,7 +303,7 @@ export function App({api}: {api:StoreApi}) {
       setUid(undefined);
       let message = "";
       try {
-        if (id) message = await importGuest(prefix,id);
+        if (id) message = await importGuest(prefix,id,() => attempt === version);
       } catch {
         message = "Зочны сагсыг нэгтгэж чадсангүй. Дахин нэвтрэхэд оролдоно.";
       }
@@ -285,5 +315,5 @@ export function App({api}: {api:StoreApi}) {
   },[api,prefix]);
   if (uid === undefined) return null;
   // A new query cache per viewer keeps private orders and addresses isolated.
-  return <Session migrationWarning={warning} pendingCoupon={pendingCoupon} key={uid} uid={uid} api={api} storageKey={prefix+(uid ?? "")}/>;
+  return <Session prefix={prefix} migrationWarning={warning} pendingCoupon={pendingCoupon} key={uid} uid={uid} api={api} storageKey={prefix+(uid ?? "")}/>;
 }

@@ -9,11 +9,14 @@ export interface Store extends Catalog {
   user: UserProfile | null;
   coupons: Coupon[];
   cart: Line[];
-  setCart: (items: Line[]) => void;
+  changeLine: (item:Line, delta:-1|0|1) => void;
+  recoveryKey?: string;
+  canRecover: (order:Order) => Promise<boolean>;
+  recover: (order:Order) => Promise<void>;
   saveAddresses: (addresses: Address[]) => Promise<void>;
   beginCheckout: (data:Checkout, direct:boolean) =>
     Promise<{key:string,complete:(order:Order) => Promise<void>}>;
-  add: (line: Line) => boolean;
+  add: (line: Line) => Promise<boolean>;
   favorites: string[];
   toggle: (productId: string) => void;
   notify: (message: string) => void;

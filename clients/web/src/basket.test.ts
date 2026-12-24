@@ -1,5 +1,5 @@
-import {expect, test} from "vitest";
-import {attachReceipt, changeCart, settleBasket, trackCheckout} from "./basket";
+import {expect, test, vi} from "vitest";
+import {attachReceipt, changeCart, checkoutHash, importGuest, settleBasket, trackCheckout} from "./basket";
 
 test("paid quantities exclude units added later or removed and re-added", () => {
   const item = {productId:"shirt",size:"M",color:"red",quantity:2};
@@ -43,4 +43,26 @@ test("a lost-response retry keeps prior removals, while a new key tracks the new
   expect(settleBasket(replay,receipt.id,true).cart).toEqual(cart);
   const fresh = attachReceipt(trackCheckout(retry,"second"),receipt);
   expect(settleBasket(fresh,receipt.id,true).cart).toEqual([]);
+});
+
+test("checkout recovery matches the API canonical request digest", async () => {
+  // Fixture from the backend's hashValue(canonicalJsonStringify(parsedBody)).
+  const hash = await checkoutHash({items:[{productId:"coat",size:"M",quantity:1}],
+    deliveryOption:"pickup",deliveryAddress:null,notes:null,couponIds:[]});
+  expect(hash).toBe("bf6d4f80c4369c300f9baf4622ecb4243d6a4cfba7e2f21f23e14eb9f1d78970");
+});
+
+test("a superseded login leaves a queued guest import untouched", async () => {
+  const storage = {getItem:vi.fn(() => '{"cart":[],"favorites":["coat"]}'),setItem:vi.fn(),removeItem:vi.fn()};
+  let active = true;
+  vi.stubGlobal("localStorage",storage);
+  vi.stubGlobal("navigator",{locks:{request:async (_:string,action:()=>string) => {
+    active = false;
+    return action();
+  }}});
+  try {
+    await importGuest("guest","old-user",() => active);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.removeItem).not.toHaveBeenCalled();
+  } finally { vi.unstubAllGlobals(); }
 });

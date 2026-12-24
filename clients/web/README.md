@@ -37,7 +37,7 @@ Firebase Hosting exposes the public project settings in `/__/firebase/init.json`
 
 Address edits use an owner-authenticated Firestore transaction on the same user document as Android. The web client preserves mobile-only recipient fields and rejects stale edits. The Firebase project must match the API and allow the owner reads and updates defined in the repository's Firestore rules.
 
-After a lost checkout response, retry the unchanged basket in the same tab to recover the invoice with its original key. Opening an order from the order list alone never associates it with a basket by product similarity.
+After a lost checkout response, retry the unchanged basket in the same tab to recover the invoice with its original key. The paid receipt also offers manual basket cleanup when the signed-in account and the server’s checkout request fingerprint match the saved attempt. The browser keeps the digest without saving the delivery address or notes. If a linked invoice is still open, pay or cancel it before starting a replacement.
 
 Choose the checkout mode to match the API deployment.
 

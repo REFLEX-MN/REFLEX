@@ -1,3 +1,4 @@
+import { checkoutBody } from "./basket";
 import { mergeStoredAddresses } from "./addresses";
 import { initializeApp } from "firebase/app";
 import { getAuth, onAuthStateChanged, RecaptchaVerifier, signInWithPhoneNumber, signOut } from "firebase/auth";
@@ -125,8 +126,16 @@ export function connected(): StoreApi {
     quote: async data => mobile ? mobileQuote(products, data)
       : request("orders/quote", OrderQuoteResponseSchema, "POST", data),
     checkout: (data, key, uid) => {
-      const body = data.couponIds?.length ? data : {...data, couponIds: undefined};
+      const body = checkoutBody(data);
       return request("orders/checkout/qpay", OrderSchema, "POST", body, key, uid);
+    },
+    async verifyCheckout(orderId,uid,_key,hash) {
+      const owner = auth.currentUser;
+      if (owner?.uid !== uid) return false;
+      const {getFirestore,doc,getDoc} = await import("firebase/firestore/lite");
+      const snapshot = await getDoc(doc(getFirestore(app),"orders",orderId));
+      return auth.currentUser === owner && snapshot.get("userId") === uid &&
+        snapshot.get("checkoutRequestHash") === hash;
     },
     orders: archived => request("orders" + (archived ? "?archived=true" : ""), OrderSchema.array()),
     order: order => request("orders/" + id(order), OrderSchema),

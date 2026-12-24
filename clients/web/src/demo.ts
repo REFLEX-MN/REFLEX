@@ -208,6 +208,8 @@ export function createDemoApi(catalog: Catalog): StoreApi {
       a.attempts.push({ key, id, request: JSON.stringify(request) });
       return order;
     }),
+    verifyCheckout: async (id,owner,key) => uid() === owner &&
+      load().attempts.some(attempt => attempt.id === id && attempt.key === key),
     orders: async archived => load().orders.filter(order => Boolean(order.customerArchivedAt) === archived),
     order: async id => findOrder(load(), id),
     payment: async id => findOrder(load(), id),

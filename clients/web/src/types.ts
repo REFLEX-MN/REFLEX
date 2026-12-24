@@ -30,6 +30,7 @@ export interface StoreApi {
   claim: (id: string) => Promise<Coupon>;
   quote: (data: Pick<Checkout,"items"|"deliveryOption"|"couponIds">) => Promise<OrderQuoteResponse>;
   checkout: (data: Checkout, key: string, uid: string) => Promise<Order>;
+  verifyCheckout: (id:string, uid:string, key:string, hash:string) => Promise<boolean>;
   orders: (archived: boolean) => Promise<Order[]>;
   order: (id: string) => Promise<Order>;
   payment: (id: string) => Promise<Order>;

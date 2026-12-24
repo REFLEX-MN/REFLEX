@@ -161,6 +161,7 @@ test("phone pickup buys only the selected variant and leaves the existing basket
   await page.setViewportSize({width:390,height:844});
   await page.goto("/product/18");
   await page.getByText("Сагсанд нэмэх").click();
+  await expect(page.getByRole("link",{name:"Сагс (1)"})).toBeVisible();
   await page.goto("/product/30");
   await page.getByText("Шууд авах").click();
   await expect(page.getByRole("alert")).toHaveText("Хэмжээ сонгоно уу.");
@@ -321,7 +322,7 @@ test("a stale address editor cannot drop an address added in another tab", async
   await expect(second.getByText(/Жишээ 1/)).toBeVisible();
 });
 
-test("payment during replacement checkout keeps the first receipt and stops a second payment prompt", async ({page}) => {
+test("an open cart invoice must be paid or cancelled before another one can be created", async ({page}) => {
   await page.goto("/product/18");
   await page.getByText("Сагсанд нэмэх").click();
   async function checkout(login = false) {
@@ -335,23 +336,14 @@ test("payment during replacement checkout keeps the first receipt and stops a se
   await expect(page.getByText("Туршилтаар төлөх")).toBeVisible();
   const receipt = page.url();
   await checkout();
-  // Simulate confirmation after the order precheck but before invoice creation.
-  await page.evaluate(() => {
-    const digest = crypto.subtle.digest.bind(crypto.subtle);
-    crypto.subtle.digest = async (algorithm,data) => {
-      const key = "reflex.demo.v1." + localStorage.getItem("reflex.demo.v1");
-      const account = JSON.parse(localStorage.getItem(key)!);
-      account.orders[0].paymentStatus = "paid";
-      account.orders[0].status = "confirmed";
-      localStorage.setItem(key,JSON.stringify(account));
-      return digest(algorithm,data);
-    };
-  });
   await page.getByText("QPay-аар төлөх").click();
-  await expect(page.getByRole("link",{name:"Сагс (0)"})).toBeVisible();
+  await expect(page.getByText("Өмнөх захиалгыг харах")).toBeVisible();
+  expect(await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("reflex.demo.v1." + localStorage.getItem("reflex.demo.v1"))!).orders.length)).toBe(1);
   await page.getByText("Өмнөх захиалгыг харах").click();
   await expect(page).toHaveURL(receipt);
-  await expect(page.getByText("Туршилтаар төлөх")).toHaveCount(0);
+  await page.getByText("Туршилтаар төлөх").click();
+  await expect(page.getByRole("link",{name:"Сагс (0)"})).toBeVisible();
 });
 
 test("a browser blocking storage can still browse as a guest", async ({page}) => {
@@ -392,4 +384,24 @@ test("a deleted address keeps its draft until the shopper explicitly creates a n
     JSON.parse(localStorage.getItem("reflex.demo.v1." + localStorage.getItem("reflex.demo.v1"))!).profile.addresses);
   expect(saved).toHaveLength(1);
   expect(saved[0].id).not.toBe(previous);
+});
+
+test("two stale tabs retain both cart and favorite additions", async ({page,context}) => {
+  const second = await context.newPage();
+  for (const tab of [page,second]) {
+    // Hold each tab at its initial view of the basket.
+    await tab.addInitScript(() => window.addEventListener("storage",e => e.stopImmediatePropagation()));
+  }
+  await Promise.all([page.goto("/product/18"),second.goto("/product/30")]);
+  await second.getByRole("button",{name:"M",exact:true}).click();
+  await Promise.all([page,second].map(async tab => {
+    await tab.getByRole("button",{name:"Хадгалах",exact:true}).click();
+    await tab.getByText("Сагсанд нэмэх").click();
+  }));
+  await expect.poll(() => page.evaluate(() => {
+    const saved = JSON.parse(localStorage.getItem("reflex:demo:basket:") ?? "{}");
+    return [saved.cart?.length,saved.favorites?.length];
+  })).toEqual([2,2]);
+  await page.goto("/cart");
+  await expect(page.locator(".purchase-line")).toHaveCount(2);
 });

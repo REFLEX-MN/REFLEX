@@ -116,7 +116,7 @@ function ProductPanel({ product, onClose }: Options) {
   if (color) media.sort((a,b) => Number(b.color === color) - Number(a.color === color));
   const current = sheet ? media.find(item => !item.isVideo) : media[index] ?? media[0];
   const item = {productId:product.id, size, color, quantity:1};
-  function purchase(action:"cart"|"pickup"|"delivery") {
+  async function purchase(action:"cart"|"pickup"|"delivery") {
     if (!size) {
       setMissingSize(true);
       choices.current?.scrollIntoView({block:"center"});
@@ -124,7 +124,7 @@ function ProductPanel({ product, onClose }: Options) {
     }
     if (action !== "cart") {
       navigate("/checkout?direct=1&delivery=" + action, {state:{item}});
-    } else if (add(item)) {
+    } else if (await add(item)) {
       setAdded(true);
       onClose?.();
     }
