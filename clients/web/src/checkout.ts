@@ -17,6 +17,13 @@ function open(order:Order) {
   return order.status !== "cancelled" && ["pending","awaiting_payment"].includes(order.paymentStatus);
 }
 
+// QPay may persist a pending order before an invoice exists. That order can
+// resume on an exact retry, but there is nothing to pay or cancel yet.
+function hasOpenInvoice(order:Order) {
+  return order.paymentMethod === "qpay" && order.paymentSession?.invoiceId &&
+    order.status !== "delivered" && open(order);
+}
+
 async function findAttempt(api:StoreApi,uid:string,orders:Order[],key:string,hash:string) {
   const reference = api.demo ? undefined : await checkoutReference(key);
   for (const order of orders) {
@@ -74,7 +81,7 @@ export function placeCheckout(context:Context,data:Checkout,direct:boolean) {
       if (prior.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
       remember(prior);
       if (prior.paymentStatus === "paid") throw new RequestError("earlier_order_paid",prior.id);
-      if (open(prior)) throw new RequestError("earlier_order_open",prior.id);
+      if (hasOpenInvoice(prior)) throw new RequestError("earlier_order_open",prior.id);
     }
     for (const claim of claims) {
       if (!claim.hash) continue;
@@ -92,8 +99,7 @@ export function placeCheckout(context:Context,data:Checkout,direct:boolean) {
       }
     }
 
-    const unpaid = orders.find(o => o.userId === uid && o.id !== retryOrder &&
-      o.paymentMethod === "qpay" && o.status !== "delivered" && open(o));
+    const unpaid = orders.find(o => o.userId === uid && o.id !== retryOrder && hasOpenInvoice(o));
     if (unpaid) {
       remember(unpaid);
       throw new RequestError("earlier_order_open",unpaid.id);

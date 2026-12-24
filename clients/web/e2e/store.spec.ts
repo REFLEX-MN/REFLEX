@@ -675,3 +675,30 @@ test("a late paid receipt survives a rejected second attempt with a changed bask
   await expect(page.getByRole("link",{name:"Сагс (1)"})).toBeVisible();
   await expect(page.getByText("Төлсөн барааг сагснаас хасах")).toHaveCount(0);
 });
+
+test("Buy Now is not blocked by a saved order without a QPay invoice",async ({page}) => {
+  await page.goto("/product/18");
+  await page.getByText("Сагсанд нэмэх").click();
+  await page.getByRole("link",{name:"Сагс (1)"}).click();
+  await page.getByText("Худалдан авах").click();
+  await signIn(page);
+  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  await loseInvoiceResponse(page);
+  const attempt = (await storedBasket(page,true)).submitting;
+  await page.evaluate(() => {
+    const key = "reflex.demo.v1." + localStorage.getItem("reflex.demo.v1");
+    const account = JSON.parse(localStorage.getItem(key)!);
+    const order = account.orders[0];
+    order.paymentStatus = "pending";
+    order.paymentSession.status = "pending";
+    order.paymentSession.invoiceId = null;
+    localStorage.setItem(key,JSON.stringify(account));
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto("/product/30");
+  await page.getByRole("button",{name:"M",exact:true}).click();
+  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  await page.getByText("QPay-аар төлөх").click();
+  await expect(page.getByText("Туршилтаар төлөх")).toBeVisible();
+  expect((await storedBasket(page,true)).submitting).toEqual(attempt);
+});
