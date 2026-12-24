@@ -4331,6 +4331,26 @@ async function syncSoldCount(orderId: string) {
     }
 }
 
+function automaticQPayRefund(orderId: string, amount: number, reason: string) {
+    return RefundRequestSchema.parse({
+        orderId,
+        requestedBy: "system:qpay",
+        reason,
+        notes: null,
+        amount,
+        externalReference: null,
+        status: "requested",
+        createdAt: new Date().toISOString(),
+        confirmedAt: null,
+    });
+}
+
+async function recordAutomaticRefund(request: z.infer<typeof RefundRequestSchema>) {
+    const { orderId, amount, reason } = request;
+    logger.error("qpay_refund_required", { orderId, amount, reason });
+    await writeOrderEvent(orderId, "refund_requested_automatically", { amount, reason });
+}
+
 async function finalizePaidOrder(
     orderId: string,
     paidAmount: number | null,
@@ -4384,7 +4404,15 @@ async function finalizePaidOrder(
             conflict("boxfox_cancellation_required", "Reconcile the existing delivery before closing payment");
         }
 
-        if (paidAmount != null && expectedTotal > 0 && paidAmount < expectedTotal) {
+        // Only a verified cancellation can settle a partial receipt. It must
+        // never qualify the order for fulfillment.
+        const pending = orderData.qpayCancellationReceipt;
+        if (pending && pending.invoiceId === orderData.paymentSession?.invoiceId
+            && (!options.cancelOrder || paidAmount == null || paidAmount < pending.paidAmount)) {
+            conflict("checkout_state_changed", "Finish the pending QPay cancellation before settlement");
+        }
+        const refundOnly = options.cancelOrder && options.expectedInvoiceId && paidAmount != null && paidAmount > 0;
+        if (!refundOnly && paidAmount != null && expectedTotal > 0 && paidAmount < expectedTotal) {
             return {
                 justFinalized: false,
                 inventoryAdjusted: false,
@@ -4432,19 +4460,9 @@ async function finalizePaidOrder(
                 ? paidAmount - expectedTotal
                 : 0;
         const automaticRefundRequest = refundAmount > 0
-            ? RefundRequestSchema.parse({
-                orderId,
-                requestedBy: "system:qpay",
-                reason: orderStatus === "cancelled"
-                    ? "Payment completed after the order was cancelled"
-                    : "QPay payment exceeded the order total",
-                notes: null,
-                amount: refundAmount,
-                externalReference: null,
-                status: "requested",
-                createdAt: new Date().toISOString(),
-                confirmedAt: null,
-            })
+            ? automaticQPayRefund(orderId, refundAmount, orderStatus === "cancelled"
+                ? "QPay payment on a cancelled order"
+                : "QPay payment exceeded the order total")
             : null;
 
         transaction.set(orderRef, {
@@ -4489,6 +4507,9 @@ async function finalizePaidOrder(
 
     if (transactionResult.inventoryAdjusted) {
         invalidateCatalogCache();
+        if (!transactionResult.shouldPostProcess) {
+            await triggerStockAlertsForReleasedItems(transactionResult.orderData.items);
+        }
     }
     invalidateAdminDashboardCache();
 
@@ -4502,15 +4523,7 @@ async function finalizePaidOrder(
         }
 
         if (transactionResult.automaticRefundRequest) {
-            logger.error("qpay_refund_required", {
-                orderId,
-                amount: transactionResult.automaticRefundRequest.amount,
-                reason: transactionResult.automaticRefundRequest.reason,
-            });
-            await writeOrderEvent(orderId, "refund_requested_automatically", {
-                amount: transactionResult.automaticRefundRequest.amount,
-                reason: transactionResult.automaticRefundRequest.reason,
-            });
+            await recordAutomaticRefund(transactionResult.automaticRefundRequest);
         }
 
         const expectedTotal = transactionResult.expectedTotal;
@@ -4563,6 +4576,10 @@ async function expireUnpaidOrder(orderId: string, closedInvoiceId?: string) {
         const invoiceId = asString(paymentSession?.invoiceId);
         if (orderData.paymentMethod === "qpay" && invoiceId && invoiceId !== closedInvoiceId) {
             conflict("checkout_state_changed", "QPay invoice changed during expiry");
+        }
+
+        if (orderData.qpayCancellationReceipt?.invoiceId === invoiceId) {
+            conflict("checkout_state_changed", "Settle the received payment before expiry");
         }
 
         const coupons = await prepareOrderCouponSettlement(transaction, orderId, orderData);
@@ -4628,6 +4645,7 @@ function qpayClosureReason(orderData: Record<string, unknown>) {
     if (orderData.status === "cancelled" || orderData.status === "delivered") return null;
     if (orderData.paymentStatus === "expired") return "payment_expired";
     if (!["pending", "awaiting_payment", "failed"].includes(asString(orderData.paymentStatus, "pending"))) return null;
+    if (orderData.qpayCancellationReceipt) return "staff_cancellation_pending";
     if (orderData.qpayInvoiceDeletedAt) return "invoice_already_deleted";
     return isOrderPaymentExpired(orderData) ? "payment_expired" : null;
 }
@@ -4643,12 +4661,53 @@ function finishQPayClosure(orderId: string, reason: string) {
 // QPay invoices have no expiry. Check, delete, then check again before
 // releasing stock because a payment can land during the delete. Persist the
 // delete so the next status poll or reconciliation can finish a failed recheck.
-async function closeQPayInvoice(current: FirebaseFirestore.DocumentSnapshot, invoiceId: string, missingInvoiceIsClosed: boolean) {
+async function closeQPayInvoice(
+    current: FirebaseFirestore.DocumentSnapshot,
+    invoiceId: string,
+    options: { missingInvoiceIsClosed: boolean; staffCancel?: boolean; requirePaid?: boolean },
+) {
+    const saved = current.get("qpayCancellationReceipt");
+    let received = saved?.invoiceId === invoiceId ? asNumber(saved.paidAmount) : 0;
     const first = await checkQPayInvoiceState(invoiceId);
-    if (first.missing && !missingInvoiceIsClosed && !current.get("qpayInvoiceDeletedAt")) {
+    if (options.requirePaid && !first.isPaid && !received) {
+        conflict("qpay_payment_not_verified", "QPay has not verified this order as paid");
+    }
+    if (first.missing && !options.missingInvoiceIsClosed && !current.get("qpayInvoiceDeletedAt") && !received) {
         serviceUnavailable(QPAY_INVOICE_NOT_FOUND, `QPay does not know invoice ${invoiceId}`);
     }
-    if (first.isPaid || first.missing) return first;
+    const amount = first.paidAmount;
+    const partial = amount != null && amount > 0 && amount < asNumber(current.get("total"));
+    if (first.isPaid && !received && (!options.staffCancel || !partial)) return first;
+    if (first.isPaid && (amount == null || amount <= 0)) {
+        conflict("payment_amount_mismatch", "Cannot verify the amount received during cancellation");
+    }
+    // A partially paid invoice may still accept more money. Save the verified
+    // amount before DELETE because QPay may forget the invoice immediately.
+    async function saveReceipt(amount: number) {
+        return db.runTransaction(async (transaction) => {
+            const latest = await transaction.get(current.ref);
+            const data = latest.data() || {};
+            if (data.paymentSession?.invoiceId !== invoiceId || hasDispatchedInventory(data)
+                || data.paymentStatus === "paid" || data.paymentStatus === "refunded") {
+                conflict("checkout_state_changed", "Order changed during partial payment cancellation");
+            }
+            const previous = data.qpayCancellationReceipt;
+            const paidAmount = Math.max(amount, previous?.invoiceId === invoiceId ? asNumber(previous.paidAmount) : 0);
+            transaction.set(current.ref, { qpayCancellationReceipt: { invoiceId, paidAmount } }, { merge: true });
+            return paidAmount;
+        });
+    }
+    if (first.isPaid && amount != null && amount > received) {
+        received = await saveReceipt(amount);
+    }
+    // A top-up may have made the invoice fully paid and no longer deletable.
+    // A verified full receipt is sufficient even after an earlier failed DELETE.
+    if (received > 0 && received >= asNumber(current.get("total"))) {
+        return { isPaid: true, paidAmount: received };
+    }
+    if (first.missing || (received && current.get("qpayInvoiceDeletedAt"))) {
+        return received ? { isPaid: true, paidAmount: received } : first;
+    }
 
     await cancelQPayInvoice(invoiceId);
     await db.runTransaction(async (transaction) => {
@@ -4661,7 +4720,14 @@ async function closeQPayInvoice(current: FirebaseFirestore.DocumentSnapshot, inv
             updatedAt: serverTimestamp(),
         }, { merge: true });
     });
-    return checkQPayInvoiceState(invoiceId);
+    const second = await checkQPayInvoiceState(invoiceId);
+    if ((options.staffCancel || received) && second.isPaid && second.paidAmount != null && second.paidAmount > received) {
+        received = await saveReceipt(second.paidAmount);
+    }
+    if (received && (!second.isPaid || (second.paidAmount != null && second.paidAmount < received))) {
+        return { isPaid: true, paidAmount: received };
+    }
+    return second;
 }
 
 async function closeUnpaidQPayOrder(
@@ -4674,9 +4740,13 @@ async function closeUnpaidQPayOrder(
     if (!invoiceId) {
         conflict("qpay_invoice_missing", "QPay invoice is missing");
     }
-    const payment = await closeQPayInvoice(current, invoiceId, options.missingInvoiceIsClosed);
+    const payment = await closeQPayInvoice(current, invoiceId, options);
     if (payment.isPaid) {
-        return { outcome: "paid", order: await finalizePaidOrder(orderId, payment.paidAmount, { expectedInvoiceId: invoiceId }) };
+        const order = await finalizePaidOrder(orderId, payment.paidAmount, {
+            expectedInvoiceId: invoiceId,
+            cancelOrder: current.get("qpayCancellationReceipt")?.invoiceId === invoiceId,
+        });
+        return { outcome: "paid", order };
     }
 
     await expireUnpaidOrder(orderId, invoiceId);
@@ -4909,10 +4979,12 @@ async function confirmOrderRefund(orderId: string, requestedStatus: Order["statu
         const paidAmount = asNumber(paymentSnapshot.get("paidAmount"), asNumber(paymentSession?.paidAmount));
         const receivedAmount = paidAmount > 0 ? paidAmount : asNumber(orderData.total);
         const refundAmount = refundRequest.amount ?? asNumber(orderData.total);
-        if (refundAmount <= 0 || refundAmount > receivedAmount) {
+        const priorAmount = asNumber(orderData.priorConfirmedRefund?.amount);
+        const outstanding = receivedAmount - priorAmount;
+        if (refundAmount <= 0 || refundAmount > outstanding) {
             badRequest("refund_amount_invalid", "Refund amount must not exceed the received payment");
         }
-        const fullyRefunded = refundAmount === receivedAmount;
+        const fullyRefunded = refundAmount === outstanding;
         const goodsDispatched = hasDispatchedInventory(orderData);
         let nextStatus = previousStatus;
         if (fullyRefunded && !goodsDispatched) {
@@ -7919,7 +7991,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 const updated = await ref.get();
                 return mapOrder(updated.id, updated.data() || {});
             }
-            let snapshot = await ref.get();
+            const snapshot = await ref.get();
             if (!snapshot.exists) {
                 notFound("Order not found");
             }
@@ -7930,52 +8002,55 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
             }
             assertOrderStatusTransition(previousStatus, body.status);
 
-            if (body.paymentStatus === "paid" && asString(snapshot.get("paymentStatus")) !== "paid") {
-                if (asString(snapshot.get("paymentMethod")) === "qpay") {
-                    const payment = await verifyQPayPaymentForOrder(orderId, {});
-                    if (!payment.isPaid) {
-                        conflict("qpay_payment_not_verified", "QPay has not verified this order as paid");
-                    }
-                    const finalizedOrder = await finalizePaidOrder(orderId, payment.paidAmount, {
-                        cancelOrder: body.status === "cancelled",
-                    });
-                    if (finalizedOrder.paymentStatus !== "paid") {
-                        conflict("payment_amount_mismatch", "Paid amount does not cover the order total");
-                    }
-                } else {
-                    await finalizePaidOrder(orderId, null, { allowMissingAmount: true });
-                }
-                snapshot = await ref.get();
-                if (!snapshot.exists) {
-                    notFound("Order not found");
-                }
-            }
-
-            let closedInvoiceId: string | undefined;
-            const cancellingUnpaidQPay = body.status === "cancelled" && snapshot.get("paymentMethod") === "qpay"
+            const qpay = snapshot.get("paymentMethod") === "qpay";
+            const markPaid = body.paymentStatus === "paid" && snapshot.get("paymentStatus") !== "paid";
+            const cancellingUnpaidQPay = body.status === "cancelled" && qpay
                 && !["paid", "refunded"].includes(asString(snapshot.get("paymentStatus")));
+            const paymentRef = db.collection(COLLECTIONS.payments).doc(orderId);
+            let closedInvoiceId: string | undefined;
             if (cancellingUnpaidQPay) {
                 if (hasDispatchedInventory(snapshot.data() || {})) {
                     conflict("order_dispatched", "Dispatched goods require a return before cancellation");
                 }
                 const invoiceId = asString(snapshot.data()?.paymentSession?.invoiceId);
+                const paymentInvoice = asString((await paymentRef.get()).get("invoiceId"));
+                if (paymentInvoice && paymentInvoice !== invoiceId) {
+                    conflict("qpay_invoice_mismatch", "The saved QPay invoice does not match the order");
+                }
+                if (markPaid && !invoiceId) {
+                    conflict("qpay_payment_not_verified", "QPay has not verified this order as paid");
+                }
                 if (invoiceId) {
-                    const payment = await closeQPayInvoice(snapshot, invoiceId, true);
+                    const payment = await closeQPayInvoice(snapshot, invoiceId, {
+                        missingInvoiceIsClosed: true, staffCancel: true, requirePaid: markPaid,
+                    });
                     if (payment.isPaid) {
                         const settled = await finalizePaidOrder(orderId, payment.paidAmount, {
                             cancelOrder: true,
                             expectedInvoiceId: invoiceId,
                         });
                         if (settled.paymentStatus !== "paid") {
-                            conflict("payment_amount_mismatch", "Paid amount does not cover the order total");
+                            conflict("payment_amount_mismatch", "QPay did not return a positive payment amount");
                         }
                     } else {
                         closedInvoiceId = invoiceId;
                     }
                 }
+            } else if (markPaid) {
+                if (qpay) {
+                    const payment = await verifyQPayPaymentForOrder(orderId, {});
+                    if (!payment.isPaid) {
+                        conflict("qpay_payment_not_verified", "QPay has not verified this order as paid");
+                    }
+                    const finalizedOrder = await finalizePaidOrder(orderId, payment.paidAmount);
+                    if (finalizedOrder.paymentStatus !== "paid") {
+                        conflict("payment_amount_mismatch", "Paid amount does not cover the order total");
+                    }
+                } else {
+                    await finalizePaidOrder(orderId, null, { allowMissingAmount: true });
+                }
             }
 
-            const paymentRef = db.collection(COLLECTIONS.payments).doc(orderId);
             const transition = await db.runTransaction(async (transaction) => {
                 const current = await transaction.get(ref);
                 if (!current.exists) {
@@ -7996,7 +8071,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 }
                 // A webhook may have confirmed fulfillment during the provider calls.
                 // Staff must see that payment before cancelling a now-paid order.
-                if (cancellingUnpaidQPay && currentPaymentStatus === "paid" && currentStatus !== "cancelled") {
+                if (cancellingUnpaidQPay && !markPaid && currentPaymentStatus === "paid" && currentStatus !== "cancelled") {
                     conflict("payment_status_changed", "Payment was confirmed during cancellation; refresh the order");
                 }
                 if (body.paymentStatus === "paid" && currentPaymentStatus !== "paid") {
@@ -8005,7 +8080,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 const closeUnpaid = body.status === "cancelled" && orderData.paymentMethod === "qpay"
                     && currentPaymentStatus !== "paid" && currentPaymentStatus !== "refunded";
                 const invoiceId = asString(orderData.paymentSession?.invoiceId);
-                if (closeUnpaid && invoiceId && invoiceId !== closedInvoiceId) {
+                if (closeUnpaid && invoiceId && (invoiceId !== closedInvoiceId || orderData.qpayCancellationReceipt?.invoiceId === invoiceId)) {
                     conflict("checkout_state_changed", "QPay invoice changed during cancellation");
                 }
                 const nextPaymentStatus = closeUnpaid
@@ -8019,8 +8094,41 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 ) {
                     conflict("unpaid_order_fulfillment_forbidden", "QPay orders must be paid before fulfillment");
                 }
+                // The payment may have completed before staff opened this order,
+                // or while an explicit paid + cancelled request was verifying it.
+                let cancellationRefund: z.infer<typeof RefundRequestSchema> | undefined;
+                let priorConfirmedRefund: z.infer<typeof RefundRequestSchema> | undefined;
+                if (body.status === "cancelled" && orderData.paymentMethod === "qpay" && currentPaymentStatus === "paid") {
+                    const payment = await transaction.get(paymentRef);
+                    const received = asNumber(payment.get("paidAmount"),
+                        asNumber(orderData.paymentSession?.paidAmount, asNumber(orderData.total)));
+                    if (received <= 0 && asNumber(orderData.total) > 0) {
+                        conflict("payment_amount_mismatch", "A paid cancellation requires a positive receipt");
+                    }
+                    const existing = orderData.refundRequest || payment.get("refundRequest");
+                    const existingAmount = existing?.amount ?? asNumber(orderData.total);
+                    if (received > 0 && !existing) {
+                        cancellationRefund = automaticQPayRefund(orderId, received, "QPay payment on a cancelled order");
+                    } else if (existing && existingAmount < received && currentStatus !== "cancelled") {
+                        // Preserve settled money and its bank reference. Only the
+                        // remaining balance can be requested on cancellation.
+                        if (existing.status === "confirmed" && existing.externalReference && !orderData.priorConfirmedRefund) {
+                            priorConfirmedRefund = RefundRequestSchema.parse({ ...existing, amount: existingAmount });
+                            cancellationRefund = automaticQPayRefund(orderId, received - existingAmount, "Remaining QPay balance on a cancelled order");
+                        } else if (existing.status === "requested" && !existing.externalReference && existing.requestedBy === "system:qpay") {
+                            cancellationRefund = automaticQPayRefund(orderId, received, "QPay payment on a cancelled order");
+                        } else {
+                            conflict("refund_amount_conflict", "Confirm the existing partial refund before cancellation");
+                        }
+                    }
+                }
+                const refundUpdate = {
+                    ...(cancellationRefund ? { refundRequest: cancellationRefund } : {}),
+                    ...(priorConfirmedRefund ? { priorConfirmedRefund } : {}),
+                };
                 const orderUpdate: Record<string, unknown> = {
                     status: body.status,
+                    ...refundUpdate,
                     paymentStatus: nextPaymentStatus,
                     ...deletedCustomerOrderDataPatch(orderData.userId, body.status),
                     updatedAt: serverTimestamp(),
@@ -8045,19 +8153,24 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                     coupons.release();
                 }
                 transaction.set(ref, orderUpdate, { merge: true });
-                if (body.paymentStatus || closeUnpaid) {
+                if (body.paymentStatus || closeUnpaid || cancellationRefund) {
                     transaction.set(paymentRef, {
+                        ...refundUpdate,
                         status: nextPaymentStatus,
                         updatedAt: serverTimestamp(),
                     }, { merge: true });
                 }
                 return {
                     previousStatus: currentStatus,
+                    cancellationRefund,
                     nextPaymentStatus,
                     releasedItems,
                     deliveryJob: orderData.deliveryJob as Record<string, unknown> | undefined,
                 };
             });
+            if (transition.cancellationRefund) {
+                await recordAutomaticRefund(transition.cancellationRefund);
+            }
             if (transition.releasedItems) {
                 invalidateCatalogCache();
                 await triggerStockAlertsForReleasedItems(transition.releasedItems);
@@ -8164,6 +8277,9 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                     const refundRequest = RefundRequestSchema.parse(existingRefundRequest);
                     const externalReference = body.externalReference;
                     if (externalReference && externalReference !== refundRequest.externalReference) {
+                        if (snapshot.get("priorConfirmedRefund")?.externalReference === externalReference.trim()) {
+                            conflict("refund_reference_conflict", "This settlement reference was already used for a partial refund");
+                        }
                         if (refundRequest.status === "confirmed" || refundRequest.externalReference?.trim()) {
                             conflict("refund_reference_conflict", "The refund already has a settlement reference");
                         }
