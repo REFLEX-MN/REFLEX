@@ -1,3 +1,4 @@
+import { openDB, type IDBPObjectStore } from "idb";
 import { CheckoutItemRequestSchema, QPayCheckoutRequestSchema, type Order } from "@reflex/contracts";
 import { z } from "zod";
 import type { Checkout, Line, StoreApi } from "./types";
@@ -67,36 +68,80 @@ export function mergeLines(cart: Line[], item: Line) {
   return cart.map(line => same(line) ? {...line, quantity: Math.min(10,line.quantity+item.quantity)} : line);
 }
 
-function load(key:string): Basket {
-  const value = localStorage.getItem(key);
-  return value ? saved.parse(JSON.parse(value)) : {cart:[],favorites:[]};
+// IndexedDB serializes read/write transactions across renderer processes.
+// localStorage can still show a stale snapshot after another tab releases a lock.
+let database: ReturnType<typeof openDB> | undefined;
+function baskets() {
+  return database ??= openDB("reflex-web-baskets",1,{
+    upgrade(db) { db.createObjectStore("baskets"); },
+    terminated() { database = undefined; },
+  }).catch(error => { database = undefined; throw error; });
 }
 
-export function readBasket(key: string): Basket {
-  try { return load(key); }
-  catch { return {cart: [], favorites: []}; }
+function decode(key:string, value:unknown): Basket {
+  if (value !== undefined) return saved.parse(value);
+  const legacy = localStorage.getItem(key);
+  return legacy ? saved.parse(JSON.parse(legacy)) : {cart:[],favorites:[]};
+}
+
+export async function readBasket(key:string):Promise<Basket> {
+  try { return decode(key,await (await baskets()).get("baskets",key)); }
+  catch { return {cart:[],favorites:[]}; }
+}
+
+function committed(key:string) {
+  // Only discard a legacy copy after the durable write. Notifications are
+  // optional since tabs also refresh on focus.
+  try { localStorage.removeItem(key); } catch { /* storage blocked */ }
+  try {
+    const channel = new BroadcastChannel(key);
+    channel.postMessage("changed");
+    channel.close();
+  } catch { /* unsupported browser */ }
+}
+
+type BasketStore = IDBPObjectStore<unknown,["baskets"],"baskets","readwrite">;
+
+async function transact<T>(operation:(store:BasketStore) => Promise<T>) {
+  const tx = (await baskets()).transaction("baskets","readwrite");
+  try {
+    const value = await operation(tx.store);
+    await tx.done;
+    return value;
+  } catch (error) {
+    // A synchronous exception on the second write must roll back the first.
+    try { tx.abort(); } catch { /* already aborted */ }
+    await tx.done.catch(() => {});
+    throw error;
+  }
 }
 
 export const cartLimit = 50;
 
 export async function importGuest(prefix:string, uid:string, current:()=>boolean) {
-  // Serialize both keys across tabs. Never truncate the guest basket on a partial fit.
-  if (!localStorage.getItem(prefix)) return "";
-  return navigator.locks.request(prefix, () => {
-    if (!current()) return "";
-    const guest = load(prefix);
-    if (!guest.cart.length && !guest.favorites.length) return "";
-    const own = load(prefix + uid);
+  const key = prefix + uid;
+  const result = await transact(async store => {
+    const [from,to] = await Promise.all([store.get(prefix),store.get(key)]);
+    if (!current()) return;
+    const guest = decode(prefix,from);
+    if (!guest.cart.length && !guest.favorites.length) return;
+    const own = decode(key,to);
     const cart = guest.cart.reduce(mergeLines, own.cart);
     const units = (lines:Line[]) => lines.reduce((n,item) => n + item.quantity,0);
     if (cart.length > cartLimit || units(cart) !== units(guest.cart) + units(own.cart)) {
       return "Сагс дүүрсэн тул зочны сагсыг тусад нь хадгаллаа.";
     }
     const favorites = [...new Set([...own.favorites, ...guest.favorites])];
-    localStorage.setItem(prefix + uid, JSON.stringify({...own,cart,favorites}));
-    localStorage.removeItem(prefix);
-    return "";
+    // Write an empty guest record so a legacy basket cannot be imported twice.
+    await store.put({...own,cart,favorites},key);
+    await store.put({cart:[],favorites:[]},prefix);
+    if (!current()) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+    return true;
   });
+  if (result !== true) return result ?? "";
+  committed(key);
+  committed(prefix);
+  return "";
 }
 
 // Use the API's canonical checkout body. Keep only the digest locally, never the address or notes.
@@ -119,16 +164,18 @@ export async function matchesAttempt(api:StoreApi,uid:string,order:Order,attempt
   return api.verifyCheckout(order.id,uid,attempt.token,attempt.hash);
 }
 
-// Share a lock with guest import. Read and apply the operation inside it, so
-// queued changes work on the newest cart, favorites and receipt history.
-export async function editBasket(prefix:string,key:string,active:()=>boolean,
+export async function editBasket(key:string,active:()=>boolean,
   update:(basket:Basket)=>Basket, publish:(basket:Basket)=>void) {
-  return navigator.locks.request(prefix,() => {
+  const {next,changed} = await transact(async store => {
+    const value = await store.get(key);
     if (!active()) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
-    const current = load(key);
+    const current = decode(key,value);
     const next = update(current);
-    if (next !== current) localStorage.setItem(key,JSON.stringify(next));
-    publish(next);
-    return next;
+    if (next !== current) await store.put(next,key);
+    return {next,changed:next !== current};
   });
+  if (changed) committed(key);
+  if (!active()) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+  publish(next);
+  return next;
 }

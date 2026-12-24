@@ -60,16 +60,15 @@ function Authorized() {
 type SessionProps = {
   api: StoreApi;
   uid: string | null;
-  prefix: string;
   storageKey: string;
   migrationWarning: string;
   pendingCoupon: React.RefObject<string | null>;
 };
 
-function Shell({api, uid, prefix, storageKey, migrationWarning, pendingCoupon}: SessionProps) {
+function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionProps) {
   const phone = usePhone();
   const client = useQueryClient();
-  const [basket, setBasket] = useState(() => readBasket(storageKey));
+  const [basket, setBasket] = useState<Basket>();
   const active = useRef(true);
   useLayoutEffect(() => {
     active.current = true;
@@ -79,11 +78,11 @@ function Shell({api, uid, prefix, storageKey, migrationWarning, pendingCoupon}: 
   const [message, notify] = useState("");
   const {pathname} = useLocation();
   const edit = useCallback((update:(current:Basket) => Basket) =>
-    editBasket(prefix,storageKey,() => active.current,update,setBasket),[prefix,storageKey]);
+    editBasket(storageKey,() => active.current,update,setBasket),[storageKey]);
   const warn = useCallback(() => notify("Сагсыг хадгалах боломжгүй байна."),[]);
   // A second checkout can finish while the first receipt is still refreshing.
   // Observe both until each settles, including after a reload.
-  const receipts = useQueries({queries:(basket.pending ?? []).map(order => ({
+  const receipts = useQueries({queries:(basket?.pending ?? []).map(order => ({
     queryKey:["order",uid,order.id],
     queryFn:() => api.order(order.id),
     enabled:!!uid && pathname !== "/orders/" + encodeURIComponent(order.id),
@@ -125,19 +124,29 @@ function Shell({api, uid, prefix, storageKey, migrationWarning, pendingCoupon}: 
     return () => clearTimeout(timer);
   }, [message]);
   useEffect(() => {
-    const sync = (event: StorageEvent) => {
-      if (event.key !== storageKey) return;
-      setBasket(readBasket(storageKey));
+    let current = true;
+    const sync = () => {
+      void readBasket(storageKey).then(value => { if (current) setBasket(value); });
     };
-    window.addEventListener("storage",sync);
-    return () => window.removeEventListener("storage",sync);
+    let channel: BroadcastChannel | undefined;
+    try {
+      channel = new BroadcastChannel(storageKey);
+      channel.onmessage = sync;
+    } catch { /* refresh on focus if channels are unavailable */ }
+    window.addEventListener("focus",sync);
+    sync();
+    return () => {
+      current = false;
+      channel?.close();
+      window.removeEventListener("focus",sync);
+    };
   }, [storageKey]);
   if ((!catalog.data && catalog.isError) || (uid && !profile.data && profile.isError)) {
     return <div className="signin"><p>Мэдээлэл ачаалж чадсангүй.</p>
       <button className="secondary" onClick={() => void client.invalidateQueries()}>Дахин оролдох</button>
       {uid && <button onClick={() => void api.signOut()}>Гарах</button>}</div>;
   }
-  if (!catalog.data || (uid && !profile.data)) return <p className="container">Уншиж байна…</p>;
+  if (!basket || !catalog.data || (uid && !profile.data)) return <p className="container">Уншиж байна…</p>;
   const store: Store = {
     api, phone, searchKey:storageKey + ":search", ...catalog.data, user:profile.data ?? null, coupons:coupons.data ?? [], ...basket,
     login:() => showSignIn(true), loginForCoupon:id => { pendingCoupon.current = id; showSignIn(true); }, notify, refresh:() => client.invalidateQueries(),
@@ -321,5 +330,5 @@ export function App({api}: {api:StoreApi}) {
   },[api,prefix]);
   if (uid === undefined) return null;
   // A new query cache per viewer keeps private orders and addresses isolated.
-  return <Session prefix={prefix} migrationWarning={warning} pendingCoupon={pendingCoupon} key={uid} uid={uid} api={api} storageKey={prefix+(uid ?? "")}/>;
+  return <Session migrationWarning={warning} pendingCoupon={pendingCoupon} key={uid} uid={uid} api={api} storageKey={prefix+(uid ?? "")}/>;
 }

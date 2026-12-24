@@ -1,5 +1,21 @@
 import { test, expect, type Page } from "@playwright/test";
 
+async function storedBasket(page:Page, signedIn = false) {
+  return page.evaluate(async signedIn => {
+    function result<T>(request:IDBRequest<T>) {
+      return new Promise<T>((resolve,reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    }
+    const db = await result(indexedDB.open("reflex-web-baskets"));
+    try {
+      const key = "reflex:demo:basket:" + (signedIn ? localStorage.getItem("reflex.demo.v1") : "");
+      return await result(db.transaction("baskets").objectStore("baskets").get(key));
+    } finally { db.close(); }
+  },signedIn);
+}
+
 async function signIn(page: Page) {
   await page.getByLabel("Утасны дугаар").fill("99112233");
   await page.getByRole("button",{name:"Код авах",exact:true}).click();
@@ -256,10 +272,7 @@ test("a late checkout keeps the current page, new basket items and favorites", a
   await page.getByRole("button",{name:"M",exact:true}).click();
   await page.getByText("Сагсанд нэмэх").click();
   await page.evaluate(() => window.dispatchEvent(new Event("resume-checkout")));
-  await expect.poll(() => page.evaluate(() => {
-    const uid = localStorage.getItem("reflex.demo.v1");
-    return !!JSON.parse(localStorage.getItem("reflex:demo:basket:" + uid) ?? "{}").pending;
-  })).toBe(true);
+  await expect.poll(async () => (await storedBasket(page,true))?.pending?.length).toBe(1);
   await expect(page).toHaveURL(/\/product\/30$/);
   await page.reload();
   await expect(page.getByRole("link",{name:"Сагс (2)"})).toBeVisible();
@@ -270,10 +283,10 @@ test("guest import failure preserves sign-in and the guest basket for retry", as
   await page.goto("/product/18");
   await page.getByText("Сагсанд нэмэх").click();
   await page.evaluate(() => {
-    const write = Storage.prototype.setItem;
-    Storage.prototype.setItem = function(key,value) {
-      if (key.startsWith("reflex:demo:basket:demo-")) throw new DOMException("Quota","QuotaExceededError");
-      write.call(this,key,value);
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function(value,key) {
+      if (key === "reflex:demo:basket:") throw new DOMException("Quota","QuotaExceededError");
+      return put.call(this,value,key);
     };
   });
   await page.getByRole("link",{name:"Профайл"}).click();
@@ -386,11 +399,24 @@ test("a deleted address keeps its draft until the shopper explicitly creates a n
   expect(saved[0].id).not.toBe(previous);
 });
 
+test("legacy favorites migrate with the first addition and update the other tab", async ({page,context}) => {
+  await page.goto("/");
+  await page.evaluate(() => localStorage.setItem("reflex:demo:basket:",JSON.stringify({cart:[],favorites:["18"]})));
+  const other = await context.newPage();
+  await other.goto("/product/18");
+  await expect(other.getByRole("button",{name:"Хадгалснаас хасах"})).toBeVisible();
+  await page.goto("/product/18");
+  await page.getByText("Сагсанд нэмэх").click();
+  await expect(other.getByRole("link",{name:"Сагс (1)"})).toBeVisible();
+  expect((await storedBasket(other)).favorites).toEqual(["18"]);
+  expect(await page.evaluate(() => localStorage.getItem("reflex:demo:basket:"))).toBeNull();
+});
+
 test("two stale tabs retain both cart and favorite additions", async ({page,context}) => {
   const second = await context.newPage();
   for (const tab of [page,second]) {
     // Hold each tab at its initial view of the basket.
-    await tab.addInitScript(() => window.addEventListener("storage",e => e.stopImmediatePropagation()));
+    await tab.addInitScript(() => Object.defineProperty(window,"BroadcastChannel",{value:undefined}));
   }
   await Promise.all([page.goto("/product/18"),second.goto("/product/30")]);
   await second.getByRole("button",{name:"M",exact:true}).click();
@@ -398,10 +424,10 @@ test("two stale tabs retain both cart and favorite additions", async ({page,cont
     await tab.getByRole("button",{name:"Хадгалах",exact:true}).click();
     await tab.getByText("Сагсанд нэмэх").click();
   }));
-  await expect.poll(() => page.evaluate(() => {
-    const saved = JSON.parse(localStorage.getItem("reflex:demo:basket:") ?? "{}");
-    return [saved.cart?.length,saved.favorites?.length];
-  })).toEqual([2,2]);
+  await expect.poll(async () => {
+    const saved = await storedBasket(page);
+    return [saved?.cart.length,saved?.favorites.length];
+  }).toEqual([2,2]);
   await page.goto("/cart");
   await expect(page.locator(".purchase-line")).toHaveCount(2);
 });

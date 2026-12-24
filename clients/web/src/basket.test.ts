@@ -1,5 +1,5 @@
 import {expect, test, vi} from "vitest";
-import {attachReceipt, changeCart, checkoutHash, importGuest, settleBasket, trackCheckout} from "./basket";
+import {attachReceipt, changeCart, checkoutHash, settleBasket, trackCheckout} from "./basket";
 
 test("paid quantities exclude units added later or removed and re-added", () => {
   const item = {productId:"shirt",size:"M",color:"red",quantity:2};
@@ -53,16 +53,18 @@ test("checkout recovery matches the API canonical request digest", async () => {
 });
 
 test("a superseded login leaves a queued guest import untouched", async () => {
-  const storage = {getItem:vi.fn(() => '{"cart":[],"favorites":["coat"]}'),setItem:vi.fn(),removeItem:vi.fn()};
   let active = true;
-  vi.stubGlobal("localStorage",storage);
-  vi.stubGlobal("navigator",{locks:{request:async (_:string,action:()=>string) => {
+  const put = vi.fn();
+  const get = vi.fn(async () => {
     active = false;
-    return action();
-  }}});
+    return {cart:[],favorites:["coat"]};
+  });
+  vi.doMock("idb",() => ({openDB:async () => ({transaction:() => ({store:{get,put}})})}));
+  vi.resetModules();
   try {
+    const {importGuest} = await import("./basket");
     await importGuest("guest","old-user",() => active);
-    expect(storage.setItem).not.toHaveBeenCalled();
-    expect(storage.removeItem).not.toHaveBeenCalled();
-  } finally { vi.unstubAllGlobals(); }
+    expect(get).toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+  } finally { vi.doUnmock("idb"); vi.resetModules(); }
 });
