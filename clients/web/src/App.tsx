@@ -12,7 +12,7 @@ import { Cart, CheckoutPage, Orders, OrderDetail } from "./Purchase";
 import { Coupons, Favorites, Home, Shop } from "./Catalog";
 import { ProductDetail } from "./ProductDetail";
 import { placeCheckout } from "./checkout";
-import { attachReceipt, attempts, cartLimit, changeCart, editBasket, importGuest, matchesAttempt, mergeLines, readBasket, sameVariant, settleBasket } from "./basket";
+import { attachReceipt, attempts, cartLimit, changeCart, editBasket, importGuest, isPaidPurchase, matchesAttempt, mergeLines, readBasket, sameVariant, settleBasket } from "./basket";
 import { MobileHome, MobileShop, MobileSearch, MobileTabs, MobileHeader, usePhone } from "./Mobile";
 import { stock } from "./pricing";
 
@@ -94,7 +94,7 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
     (data.status === "cancelled" || !["pending","awaiting_payment"].includes(data.paymentStatus)))?.data;
   useEffect(() => {
     if (!settled) return;
-    const paid = settled.paymentStatus === "paid";
+    const paid = isPaidPurchase(settled);
     void edit(current => settleBasket(current,settled.id,paid))
       .then(() => { if (paid) notify("Захиалга амжилттай!"); }).catch(warn);
   }, [settled,edit,warn]);
@@ -156,7 +156,7 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
   if (!basket || !catalog.data || (uid && !profile.data)) return <p className="container">Уншиж байна…</p>;
   const claims = attempts(basket).filter(a => a.items.length && a.hash);
   async function matchingToken(order:Order) {
-    if (!uid || order.paymentStatus !== "paid") return;
+    if (!uid || !isPaidPurchase(order)) return;
     for (const claim of claims) {
       if (await matchesAttempt(api,uid,order,claim)) return claim.token;
     }

@@ -1,6 +1,6 @@
 import type { Order } from "@reflex/contracts";
 import type { Checkout, StoreApi } from "./types";
-import { attachReceipt, attempts, checkoutHash, checkoutReference, forgetAttempt, referencedCheckout, trackCheckout, type Basket } from "./basket";
+import { attachReceipt, attempts, checkoutHash, checkoutReference, forgetAttempt, isPaidPurchase, referencedCheckout, trackCheckout, type Basket } from "./basket";
 import { RequestError } from "./requestError";
 
 type Context = {
@@ -80,14 +80,14 @@ export function placeCheckout(context:Context,data:Checkout,direct:boolean) {
       const prior = orders.find(o => o.id === receipt.id) ?? await api.order(receipt.id);
       if (prior.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
       remember(prior);
-      if (prior.paymentStatus === "paid") throw new RequestError("earlier_order_paid",prior.id);
+      if (isPaidPurchase(prior)) throw new RequestError("earlier_order_paid",prior.id);
       if (hasOpenInvoice(prior)) throw new RequestError("earlier_order_open",prior.id);
     }
     for (const claim of claims) {
       if (!claim.hash) continue;
       const prior = await findAttempt(api,uid,orders,claim.token,claim.hash);
       if (prior && !open(prior)) {
-        if (claim.items.length && prior.paymentStatus === "paid") {
+        if (claim.items.length && isPaidPurchase(prior)) {
           remember(prior);
           throw new RequestError("earlier_order_paid",prior.id);
         }

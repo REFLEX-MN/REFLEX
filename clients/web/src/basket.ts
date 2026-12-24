@@ -65,6 +65,11 @@ export function attachReceipt(basket:Basket, order:Pick<Order,"id"|"createdAt">,
   return {...next,pending:[...pending,{id:order.id,createdAt:order.createdAt,items}]};
 }
 
+// QPay records money received on cancelled orders as paid while a refund is pending.
+export function isPaidPurchase(order:Order) {
+  return order.status !== "cancelled" && order.paymentStatus === "paid";
+}
+
 export function settleBasket(basket:Basket, id:string, paid:boolean): Basket {
   const receipt = basket.pending?.find(order => order.id === id);
   if (!receipt) return basket;

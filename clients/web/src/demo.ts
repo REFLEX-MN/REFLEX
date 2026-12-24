@@ -50,7 +50,7 @@ function cancel(order: Order) {
 // Advance demo fulfillment on read, with no background timers or network traffic.
 function advance(order: Order) {
   const session = order.paymentSession;
-  if (!session) return;
+  if (!session || order.status === "cancelled") return;
   if (session.status === "awaiting_payment" && session.expiresAt && Date.parse(session.expiresAt) <= Date.now()) {
     cancel(order);
   }

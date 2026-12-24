@@ -197,6 +197,36 @@ test("phone pickup buys only the selected variant and leaves the existing basket
   await expect(page.getByRole("main")).not.toContainText("Shell хүрэм");
 });
 
+test("cancelled partial QPay receipts preserve the basket and show the requested refund", async ({page}) => {
+  await page.goto("/product/18");
+  await page.getByText("Сагсанд нэмэх").click();
+  await page.getByRole("link",{name:"Сагс (1)"}).click();
+  await page.getByText("Худалдан авах").click();
+  await signIn(page);
+  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  await page.getByText("QPay-аар төлөх").click();
+  await expect(page.getByText("Туршилтаар төлөх")).toBeVisible();
+  await expect.poll(async () => (await storedBasket(page,true)).pending?.length).toBe(1);
+  await page.evaluate(() => {
+    const key = "reflex.demo.v1." + localStorage.getItem("reflex.demo.v1");
+    const account = JSON.parse(localStorage.getItem(key)!);
+    const order = account.orders[0];
+    order.status = "cancelled";
+    order.paymentStatus = "paid";
+    Object.assign(order.paymentSession,{status:"paid",paidAmount:7000});
+    order.refundRequest = {orderId:order.id, requestedBy:"system", reason:"cancelled",
+      amount:7000, status:"requested", createdAt:order.updatedAt};
+    localStorage.setItem(key,JSON.stringify(account));
+  });
+  await page.reload();
+  await expect(page.getByRole("heading",{name:"Цуцлагдсан"})).toBeVisible();
+  await expect.poll(async () => (await storedBasket(page,true)).pending?.length).toBe(0);
+  await expect(page.getByRole("link",{name:"Сагс (1)"})).toBeVisible();
+  await expect(page.getByRole("main").getByRole("status")).toHaveText("Буцаан олгох хүсэлт илгээсэн · 7,000₮");
+  await page.getByRole("link",{name:"Сагс руу буцах"}).click();
+  await expect(page.getByRole("main")).toContainText("Ноосон малгай");
+});
+
 test("returning from a bank after leaving the invoice removes only the paid items", async ({page,context}) => {
   await page.goto("/product/18");
   await page.getByText("Сагсанд нэмэх").click();

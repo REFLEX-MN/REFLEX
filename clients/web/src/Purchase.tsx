@@ -6,6 +6,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { CheckoutItemRequestSchema, type Address, type Product, type Order, type OrderQuoteResponse } from "@reflex/contracts";
 import { AddressForm } from "./AddressForm";
 import { RequestError } from "./requestError";
+import { isPaidPurchase } from "./basket";
 import { bankName } from "./purchaseBank";
 import { deliveryFeeMnt, money, price, stock, preorder } from "./pricing";
 import { useStore } from "./store";
@@ -250,6 +251,15 @@ const payments = {
   failed: "Төлбөр амжилтгүй", expired: "Хугацаа дууссан", refunded: "Буцаан олгосон",
 };
 
+function paymentSummary(order: Order) {
+  if (order.status === "cancelled" && order.refundRequest) {
+    const refund = order.refundRequest;
+    const label = refund.status === "requested" ? "Буцаан олгох хүсэлт илгээсэн" : payments.refunded;
+    return {label, amount:refund.amount ?? order.paymentSession?.paidAmount ?? order.total};
+  }
+  return {label:payments[order.paymentStatus], amount:order.total};
+}
+
 export function status(order: Order) {
   return order.deliveryOption === "pickup" && order.status === "shipped" ? "Авахад бэлэн" : states[order.status];
 }
@@ -276,8 +286,8 @@ export function Orders() {
     {items?.length === 0 && <p>Захиалга олдсонгүй</p>}
     {items?.map(o => <Link key={o.id} className="purchase-row" to={"/orders/" + encodeURIComponent(o.id)}>
       <span><b>#{o.id.slice(0, 8)}</b><small>{date(o.createdAt)}</small></span>
-      <span>{status(o)}<small>{payments[o.paymentStatus]}</small></span>
-      <b>{money(o.total)}</b><ChevronRight size={18}/>
+      <span>{status(o)}<small>{paymentSummary(o).label}</small></span>
+      <b>{money(paymentSummary(o).amount)}</b><ChevronRight size={18}/>
     </Link>)}
   </section>;
 }
@@ -336,9 +346,10 @@ export function OrderDetail() {
     retry: false,
   });
   const o = query.data;
+  const paid = !!o && isPaidPurchase(o);
   const match = useQuery({
     queryKey:["recover",user?.id,id,recoveryKey],
-    enabled:!!recoveryKey && o?.paymentStatus === "paid",
+    enabled:!!recoveryKey && paid,
     queryFn:() => canRecover(o!),retry:false,
   });
   const recovery = useMutation({mutationFn:recover});
@@ -348,6 +359,7 @@ export function OrderDetail() {
     <Link to="/orders">Захиалгууд</Link>
   </section>;
   const waiting = awaiting(o);
+  const payment = paymentSummary(o);
   const archive = o.customerArchivedAt ? "unarchive" : "archive";
   const expires = o.paymentSession?.expiresAt;
   const busy = action.isPending || query.isFetching;
@@ -357,14 +369,14 @@ export function OrderDetail() {
     <div className="purchase-columns">
       <div className="purchase-stack">
         <div>Захиалгын дугаар <b>#{o.id}</b><p className="muted">{date(o.createdAt)}</p></div>
-        <div role="status">{payments[o.paymentStatus]} · <b>{money(o.total)}</b></div>
-        {o.paymentStatus === "paid" && recoveryKey && match.isError && <>
+        <div role="status">{payment.label} · <b>{money(payment.amount)}</b></div>
+        {paid && recoveryKey && match.isError && <>
           <p className="error" role="alert">Сагсны захиалгыг шалгаж чадсангүй.</p>
           <button className="secondary" disabled={match.isFetching} onClick={() => void match.refetch()}>
             Сагсыг дахин шалгах
           </button>
         </>}
-        {o.paymentStatus === "paid" && recoveryKey && match.isSuccess && match.data && <>
+        {paid && recoveryKey && match.isSuccess && match.data && <>
           <button className="secondary" disabled={recovery.isPending} onClick={() => recovery.mutate(o)}>
             Төлсөн барааг сагснаас хасах
           </button>
@@ -381,7 +393,7 @@ export function OrderDetail() {
             if (window.confirm("Захиалгаа цуцлах уу?")) action.mutate("cancel");
           }}>Захиалга цуцлах</button>
         </>}
-        {o.paymentStatus === "paid" && o.status !== "cancelled" && <>
+        {paid && <>
           <h2>Захиалгын явц</h2>
           <ol className="purchase-progress">
             {(["confirmed", "processing", "shipped", "delivered"] as const).map(step =>
@@ -405,8 +417,8 @@ export function OrderDetail() {
           <b>{money(item.unitPrice * item.quantity)}</b>
         </div>)}
         <Summary quote={o}/>
-        <Link to={waiting || o.paymentStatus === "paid" ? "/shop" : "/cart"}>
-          {waiting || o.paymentStatus === "paid" ? "Дэлгүүр рүү буцах" : "Сагс руу буцах"}
+        <Link to={waiting || paid ? "/shop" : "/cart"}>
+          {waiting || paid ? "Дэлгүүр рүү буцах" : "Сагс руу буцах"}
         </Link>
       </div>
     </div>
