@@ -201,8 +201,12 @@ function Shell({api, uid, prefix, storageKey, migrationWarning, pendingCoupon}: 
       const hash = await checkoutHash(data);
       const signature = JSON.stringify([uid,direct,hash]);
       const previous = sessionStorage.getItem("checkout-key");
-      const key = previous && sessionStorage.getItem("checkout-signature") === signature ? previous : token;
       const attempt = current.submitting;
+      // A recovery in this or another tab retires the basket attempt even if
+      // this tab still has the signature of an identical prior purchase.
+      const retry = previous && (direct || attempt?.token === previous)
+        && sessionStorage.getItem("checkout-signature") === signature;
+      const key = retry ? previous : token;
       if (!direct && attempt?.hash && attempt.items.length && attempt.token !== key) {
         for (const earlier of await api.orders(false)) {
           if (earlier.status === "cancelled" || !["paid","pending","awaiting_payment"].includes(earlier.paymentStatus)) continue;
@@ -213,7 +217,9 @@ function Shell({api, uid, prefix, storageKey, migrationWarning, pendingCoupon}: 
       }
       if (!active.current) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
       if (!direct) await edit(latest => {
-        if (latest.preparing?.token !== token) throw Error("Захиалгыг дахин шалгана уу.");
+        if (latest.preparing?.token !== token || (retry && latest.submitting?.token !== key)) {
+          throw Error("Захиалгыг дахин шалгана уу.");
+        }
         return trackCheckout(latest,key,hash);
       });
       sessionStorage.setItem("checkout-key",key);

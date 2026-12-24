@@ -405,3 +405,41 @@ test("two stale tabs retain both cart and favorite additions", async ({page,cont
   await page.goto("/cart");
   await expect(page.locator(".purchase-line")).toHaveCount(2);
 });
+
+test("manual receipt recovery retires the key before an identical repeat purchase", async ({page}) => {
+  async function checkout(login = false) {
+    await page.goto("/product/18");
+    await page.getByText("Сагсанд нэмэх").click();
+    await page.getByRole("link",{name:"Сагс (1)"}).click();
+    await page.getByText("Худалдан авах").click();
+    if (login) await signIn(page);
+    await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  }
+  await checkout(true);
+  // The demo commits the order before the browser receives the reply.
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key,value) {
+      write.call(this,key,value);
+      if (key.startsWith("reflex.demo.v1.") && JSON.parse(value).orders?.length) {
+        Storage.prototype.setItem = write;
+        throw Error("Lost invoice response");
+      }
+    };
+  });
+  await page.getByText("QPay-аар төлөх").click();
+  await expect(page.getByText("Lost invoice response")).toBeVisible();
+  await page.goto("/orders");
+  await page.locator(".purchase-row").first().click();
+  const first = page.url();
+  await page.getByText("Туршилтаар төлөх").click();
+  await page.getByText("Төлсөн барааг сагснаас хасах").click();
+  await expect(page.getByRole("link",{name:"Сагс (0)"})).toBeVisible();
+  await checkout();
+  await page.getByText("QPay-аар төлөх").click();
+  await expect(page).toHaveURL(/\/orders\//);
+  expect(page.url()).not.toBe(first);
+  await expect(page.getByText("Туршилтаар төлөх")).toBeVisible();
+  await page.goto("/orders");
+  await expect(page.locator(".purchase-row")).toHaveCount(2);
+});
