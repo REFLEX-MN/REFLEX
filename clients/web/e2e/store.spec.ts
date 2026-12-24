@@ -661,7 +661,7 @@ test("a competing tab cannot displace an in-flight checkout",async ({page,contex
   await expect(second.locator(".purchase-row")).toHaveCount(1);
 });
 
-test("a late paid receipt survives a rejected second attempt with a changed basket",async ({page}) => {
+test("an unseen basket order blocks a second invoice until the original payment is reconciled",async ({page}) => {
   await page.goto("/product/18");
   await page.getByText("Сагсанд нэмэх").click();
   await page.getByRole("link",{name:"Сагс (1)"}).click();
@@ -681,22 +681,17 @@ test("a late paid receipt survives a rejected second attempt with a changed bask
   await page.getByRole("link",{name:"Сагс (2)"}).click();
   await page.getByText("Худалдан авах").click();
   await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
-  await page.evaluate(() => {
-    const write = Storage.prototype.setItem;
-    Storage.prototype.setItem = function(key,value) {
-      if (key.startsWith("reflex.demo.v1.") && JSON.parse(value).orders.length) {
-        Storage.prototype.setItem = write;
-        throw Error("Checkout in progress");
-      }
-      write.call(this,key,value);
-    };
-  });
   await page.getByText("QPay-аар төлөх").click();
-  await expect(page.getByText("Checkout in progress")).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("Өмнөх захиалгаа шалгана уу");
+  await expect(page.getByRole("link",{name:"Захиалгуудыг харах"})).toHaveAttribute("href","/orders");
+  expect(await page.evaluate(() => {
+    const key = "reflex.demo.v1." + localStorage.getItem("reflex.demo.v1");
+    return JSON.parse(localStorage.getItem(key)!).orders.length;
+  })).toBe(0);
   await page.evaluate(account => {
     localStorage.setItem("reflex.demo.v1." + account.profile.id,JSON.stringify(account));
   },original);
-  await page.goto("/orders");
+  await page.getByRole("link",{name:"Захиалгуудыг харах"}).click();
   await page.locator(".purchase-row").first().click();
   await page.getByText("Туршилтаар төлөх").click();
   await page.getByText("Төлсөн барааг сагснаас хасах").click();

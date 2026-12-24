@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connected } from "./connected";
+import { placeCheckout } from "./checkout";
+import type { Basket } from "./basket";
 
 const {hosts, send} = vi.hoisted(() => ({hosts:new Set<HTMLElement>(), send:vi.fn()}));
 vi.mock("firebase/app", () => ({initializeApp: () => ({})}));
@@ -60,6 +62,33 @@ test("a failed App Check token leaves public browsing available and blocks prote
   expect((await api.catalog()).products).toEqual([]);
   await expect(api.orders(false)).rejects.toThrow("unavailable");
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+test("a fresh rejection allows edits but a lost response requires the original key", async () => {
+  vi.stubGlobal("navigator",{locks:{request:(_key:string,_options:unknown,run:(lock:object) => unknown) => run({})}});
+  const keys:string[] = [];
+  const fetch = vi.fn(async (_url:string,init:RequestInit) => {
+    if (init.method === "GET") return Response.json([]);
+    keys.push(new Headers(init.headers).get("Idempotency-Key")!);
+    if (keys.length === 2) throw Error("Lost response");
+    return Response.json({code:"product_out_of_stock"},{status:400});
+  });
+  vi.stubGlobal("fetch",fetch);
+  const items = [{productId:"jacket",size:"S",quantity:1}];
+  let basket:Basket = {cart:items,favorites:[]};
+  const api = connected();
+  const buy = (notes:string) => placeCheckout({
+    api,uid:"owner",storageKey:"test",active:() => true,remember:vi.fn(),checkPrice:vi.fn(),
+    edit:async update => basket = update(basket),
+  },{items,deliveryOption:"pickup",notes},false);
+  await expect(buy("first")).rejects.toMatchObject({code:"product_out_of_stock"});
+  expect(basket.submitting).toBeUndefined();
+  await expect(buy("changed")).rejects.toThrow("Lost response");
+  await expect(buy("changed")).rejects.toMatchObject({code:"product_out_of_stock"});
+  await expect(buy("new")).rejects.toMatchObject({code:"basket_order_unresolved"});
+  expect(keys).toHaveLength(3);
+  expect(keys[1]).not.toBe(keys[0]);
+  expect(keys[2]).toBe(keys[1]);
 });
 
 test("connected checkout sends the same retry key and preserves a previously paid order", async () => {

@@ -105,6 +105,12 @@ export function placeCheckout(context:Context,data:Checkout,direct:boolean) {
       throw new RequestError("earlier_order_open",unpaid.id);
     }
 
+    // Orders can lag a lost checkout response. An exact retry is idempotent,
+    // but another key could invoice the same units after the first order is paid.
+    if (claims.some(a => a.hash && a.items.length && a.token !== key && !closed.has(a.token))) {
+      throw new RequestError("basket_order_unresolved");
+    }
+
     const body = await bodyFor(key);
     if (snapshot) {
       const hash = await checkoutHash(body);
@@ -115,16 +121,25 @@ export function placeCheckout(context:Context,data:Checkout,direct:boolean) {
       });
     }
     if (!active()) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
-    checkPrice();
-    if (slot) sessionStorage.setItem(slot,key);
+    let submitted = false;
     try {
+      checkPrice();
+      if (slot) sessionStorage.setItem(slot,key);
+      submitted = true;
       const order = await api.checkout(body,key,uid);
       if (!active() || order.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
       if (slot) sessionStorage.removeItem(slot);
       else await edit(latest => attachReceipt(latest,order,key));
       return order;
     } catch (error) {
-      if (error instanceof RequestError && ["checkout_recovery_required","earlier_order_paid"].includes(error.code)) {
+      // Validation can reject a fresh request before an order exists. A
+      // rejection on a retry cannot rule out an earlier lost response.
+      const rejected = error instanceof RequestError && (
+        /^(delivery_address_|coupon_|product_)/.test(error.code) ||
+        ["rate_limited","unauthorized","phone_required","earlier_order_unresolved"].includes(error.code)
+      );
+      if ((key === token && (!submitted || rejected)) ||
+          (error instanceof RequestError && ["checkout_recovery_required","earlier_order_paid"].includes(error.code))) {
         if (slot) sessionStorage.removeItem(slot);
         else await edit(latest => forgetAttempt(latest,key));
       }

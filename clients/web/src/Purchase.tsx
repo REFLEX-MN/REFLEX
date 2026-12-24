@@ -226,6 +226,8 @@ export function CheckoutPage() {
         {quote.error && <><p className="error">{quote.error.message}</p>
           <button className="secondary" onClick={() => { setCoupons(undefined); void quote.refetch(); }}>Дахин тооцоолох</button></>}
         {order.error && <p className="error" role="alert">{order.error.message}</p>}
+        {order.error instanceof RequestError && order.error.code === "basket_order_unresolved" &&
+          <Link className="secondary" to="/orders">Захиалгуудыг харах</Link>}
         {order.error instanceof RequestError && order.error.orderId &&
           <Link className="secondary" to={"/orders/" + encodeURIComponent(order.error.orderId)}>Өмнөх захиалгыг харах</Link>}
         <button className="primary" disabled={(order.error instanceof RequestError && order.error.code === "earlier_order_paid") || !quote.data || quote.isError || quote.isFetching || order.isPending || save.isPending || (delivery && (!address?.districtId || !address.horooId || !!editing))}

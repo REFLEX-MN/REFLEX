@@ -39,7 +39,12 @@ Address edits use an owner-authenticated Firestore transaction on the same user 
 
 Basket edits, favorites and guest transfers use IndexedDB transactions across tabs. The first successful write migrates an older localStorage basket. Other tabs refresh on a broadcast or when they regain focus.
 
-After a lost checkout response, retry with the same items, address, notes and coupons in the same browser to recover the invoice with its original key. The paid receipt offers manual basket cleanup only when the account, web reference and server request fingerprint match the saved attempt. Connected purchases append a public reference to order notes, which can also appear in courier memos. This distinguishes identical purchases without exposing the retry key or depending on the device clock. Buy Now maintains its own retry key. The browser keeps the digest without saving the delivery address or notes. Before either checkout path starts a new invoice, the shopper must pay or cancel any open QPay invoice on the account. Interrupted basket attempts stay linked to the remaining original items even if the order appears after another attempt.
+If checkout loses its response, open Orders before submitting again. Pay or cancel any existing QPay invoice there. For an exact retry, keep the same items, address, notes and coupons.
+
+- For a basket purchase, retry in the same browser profile. While the original order is unresolved, the store blocks a changed checkout that includes its remaining items. Once payment is confirmed, the receipt offers basket cleanup if the account, web reference and server request fingerprint match the saved attempt.
+- For Buy Now and direct pickup, retry in the original tab. The retry key lives in that tab’s session storage. If the tab is gone, use the existing order in Orders. A new tab can start a separate purchase.
+
+Connected purchases append a public reference to order notes, which can also appear in courier memos. This distinguishes identical purchases without exposing the retry key or depending on the device clock. The browser stores a digest of the checkout request without saving the address or notes in the retry record.
 
 Choose the checkout mode to match the API deployment.
 
@@ -48,7 +53,7 @@ Choose the checkout mode to match the API deployment.
 
 Connected mode uses Firebase SMS sign-in and real QPay invoices. It contains no simulated payment action. Use a test environment to verify SMS, App Check, bank app links, webhook confirmation and delivery before launch. Search and filters operate on up to 500 catalog items returned by the API. Cart and favorites are local to each browser. Notifications appear in the account inbox. The mobile installation endpoint supports iOS and Android only.
 
-The web build is in `clients/web/dist`. A static host must serve `index.html` for client routes such as `/orders/:id` and keep API routes separate.
+The web build is in `clients/web/dist`. Deploy over HTTPS because checkout uses the Web Locks API (`navigator.locks`), which requires a secure context. Localhost works for local testing. A static host must serve `index.html` for client routes such as `/orders/:id` and keep API routes separate.
 
 ## Sample photos
 
