@@ -676,6 +676,27 @@ class QPayPaymentViewModelTest {
     }
 
     @Test
+    fun `completed refund on a cancelled order reports the refund and never clears the cart`() = runTest(dispatcher) {
+        val store = CheckoutSessionStore().apply { setPendingSession("refunded", QPayInvoice("invoice", "qr"), 50000) }
+        val source = mockk<QPayDataSource>()
+        val cart = mockk<CartRepository>(relaxed = true)
+        every { source.pollCheckoutStatus("refunded") } returns flowOf(
+            QPayCheckoutStatus(
+                orderId = "refunded", status = "cancelled", paymentStatus = "refunded", isPaid = false,
+                invoiceId = "invoice", paidAmount = 50000L, sessionState = "refunded"
+            )
+        )
+        val viewModel = QPayPaymentViewModel(
+            SavedStateHandle(mapOf("orderId" to "refunded")), source, cart, store, mockk(relaxed = true)
+        )
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.isClosed)
+        assertEquals("Төлбөр буцаагдсан байна.", viewModel.uiState.value.error)
+        assertNull(viewModel.uiState.value.completionResult)
+        coVerify(exactly = 0) { cart.clearCart() }
+    }
+
+    @Test
     fun `cancel racing a successful payment verifies and completes the order`() = runTest(dispatcher) {
         val store = CheckoutSessionStore().apply { setPendingSession("paid", QPayInvoice("invoice", "qr"), 50000) }
         val source = mockk<QPayDataSource>()
