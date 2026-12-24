@@ -475,6 +475,11 @@ class QPayPaymentViewModel @Inject constructor(
                     reasonCode = "refund_pending",
                     message = "Захиалга цуцлагдсан. Төлбөр буцаах хүсэлт үүслээ."
                 )
+            response.paymentStatus.equals("refunded", ignoreCase = true) ->
+                TerminalPaymentFailure(
+                    reasonCode = "refunded",
+                    message = "Төлбөр буцаагдсан байна."
+                )
             response.status.equals("cancelled", ignoreCase = true) ->
                 TerminalPaymentFailure(
                     reasonCode = "cancelled",
@@ -484,11 +489,6 @@ class QPayPaymentViewModel @Inject constructor(
                 TerminalPaymentFailure(
                     reasonCode = "failed",
                     message = "Төлбөр амжилтгүй боллоо. Дахин оролдоно уу."
-                )
-            response.paymentStatus.equals("refunded", ignoreCase = true) ->
-                TerminalPaymentFailure(
-                    reasonCode = "refunded",
-                    message = "Төлбөр буцаагдсан байна."
                 )
             else -> null
         }
