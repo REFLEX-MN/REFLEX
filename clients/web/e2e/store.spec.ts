@@ -135,7 +135,10 @@ test("phone home keeps its category and position across tabs and product details
   await tabs.getByText("Нүүр").click();
   await expect(categories.getByText("Шинэ")).toHaveAttribute("aria-current","page");
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(100);
-  await page.getByRole("link",{name:"График жинс",exact:true}).click();
+  // The full card extends behind the bottom tabs. Tap the visible photo so
+  // Playwright doesn't scroll the label into view before opening the product.
+  await page.getByRole("link",{name:"График жинс",exact:true}).locator(".photo").click();
+  await expect(page.getByRole("heading",{name:"График жинс",exact:true})).toBeVisible();
   await page.getByRole("button",{name:"Буцах"}).click();
   await expect(categories.getByText("Шинэ")).toHaveAttribute("aria-current","page");
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(100);
