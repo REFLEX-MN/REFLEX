@@ -8,7 +8,7 @@ const tracking = z.object({token:z.string(),items:CheckoutItemRequestSchema.arra
 const saved = z.object({
   cart: CheckoutItemRequestSchema.array(), favorites: z.string().array(),
   preparing: tracking.optional(),
-  submitting: tracking.extend({hash:z.string().optional(),started:z.number().optional()}).optional(),
+  submitting: tracking.extend({hash:z.string().optional()}).optional(),
   // Older storefront builds stored a single receipt.
   pending: z.union([receipt.array(),receipt.transform(value => [value])]).optional(),
 });
@@ -34,7 +34,7 @@ export function changeCart(basket:Basket, cart:Line[]): Basket {
 export function trackCheckout(basket:Basket, key:string, hash?:string): Basket {
   if (!basket.preparing) throw Error("Захиалгыг дахин шалгана уу.");
   const submitting = basket.submitting?.token === key
-    ? basket.submitting : {token:key,items:basket.preparing.items,hash,started:Date.now()};
+    ? basket.submitting : {token:key,items:basket.preparing.items,hash};
   return {...basket,preparing:undefined,submitting};
 }
 
@@ -153,14 +153,28 @@ export async function checkoutHash(data:Checkout) {
   const canonical = JSON.stringify(checkoutBody(data),(_,value) =>
     value && typeof value === "object" && !Array.isArray(value)
       ? Object.fromEntries(Object.keys(value).sort().map(key => [key,value[key]])) : value);
-  const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonical));
+  return digestText(canonical);
+}
+
+async function digestText(value:string) {
+  const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest),n => n.toString(16).padStart(2,"0")).join("");
 }
 
+// The mobile API stores a request digest but its retry-key mapping is private.
+// Include a public per-attempt reference in that digest, never the retry key.
+export async function checkoutReference(key:string) {
+  return "[WEB-" + (await digestText("reflex-web:" + key)).slice(0,20).toUpperCase() + "]";
+}
+
+export async function referencedCheckout(data:Checkout,key:string):Promise<Checkout> {
+  const reference = await checkoutReference(key);
+  return {...data,notes:data.notes ? data.notes + "\n" + reference : reference};
+}
+
 export async function matchesAttempt(api:StoreApi,uid:string,order:Order,attempt:Basket["submitting"]) {
-  if (!attempt?.items.length || !attempt.hash || !attempt.started || order.userId !== uid) return false;
-  const elapsed = Date.parse(order.createdAt) - attempt.started;
-  if (!(elapsed >= 0 && elapsed <= 15 * 60_000)) return false;
+  // Match the specific checkout, even if the device clock is wrong.
+  if (!attempt?.items.length || !attempt.hash || order.userId !== uid) return false;
   return api.verifyCheckout(order.id,uid,attempt.token,attempt.hash);
 }
 

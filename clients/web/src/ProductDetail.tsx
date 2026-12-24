@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useMutation, useMutationState } from "@tanstack/react-query";
 import { Heart, Play, Star } from "lucide-react";
@@ -105,6 +105,13 @@ function ProductPanel({ product, onClose }: Options) {
   const [size, setSize] = useState(product.sizes.length === 1 ? product.sizes[0] : "");
   const [index, setIndex] = useState(0);
   const [added, setAdded] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const inFlight = useRef(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const eta = preorder(product);
   const [accepted, setAccepted] = useState(false);
   const saved = favorites.includes(product.id);
@@ -117,6 +124,7 @@ function ProductPanel({ product, onClose }: Options) {
   const current = sheet ? media.find(item => !item.isVideo) : media[index] ?? media[0];
   const item = {productId:product.id, size, color, quantity:1};
   async function purchase(action:"cart"|"pickup"|"delivery") {
+    if (inFlight.current) return;
     if (!size) {
       setMissingSize(true);
       choices.current?.scrollIntoView({block:"center"});
@@ -124,9 +132,18 @@ function ProductPanel({ product, onClose }: Options) {
     }
     if (action !== "cart") {
       navigate("/checkout?direct=1&delivery=" + action, {state:{item}});
-    } else if (await add(item)) {
-      setAdded(true);
-      onClose?.();
+      return;
+    }
+    inFlight.current = true;
+    setAdding(true);
+    try {
+      if (await add(item) && mounted.current) {
+        setAdded(true);
+        onClose?.();
+      }
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setAdding(false);
     }
   }
   const amount = price(product);
@@ -149,31 +166,31 @@ function ProductPanel({ product, onClose }: Options) {
       <strong className="pd-price">{money(amount)} {amount < product.price && <s className="muted">{money(product.price)}</s>}</strong>
       {product.colors.length > (phone ? 1 : 0) && <div>
         <b>Өнгө</b>
-        <div className="pd-choices">{product.colors.map(c => <button key={c} aria-pressed={color === c}
+        <div className="pd-choices">{product.colors.map(c => <button key={c} disabled={adding} aria-pressed={color === c}
           onClick={() => { setColor(c); setIndex(0); setAdded(false); }}>{c}</button>)}</div>
       </div>}
       <div ref={choices}>
         <b>Хэмжээ</b>
         {missingSize && <p role="alert" className="red">Хэмжээ сонгоно уу.</p>}
-        <div className="pd-choices">{product.sizes.map(s => <button key={s} disabled={sheet && !stock(product,s)} aria-pressed={size === s}
+        <div className="pd-choices">{product.sizes.map(s => <button key={s} disabled={adding || (sheet && !stock(product,s))} aria-pressed={size === s}
           className={stock(product,s) ? "" : "pd-empty"} onClick={() => { setSize(s); setMissingSize(false); setAdded(false); }}>{s}</button>)}</div>
         {!sheet && <SizeGuide sizes={product.sizes} />}
       </div>
       {!sheet && size && count > 0 && count <= 3 && <span>Зөвхөн {count} үлдсэн</span>}
       {eta && (!size || count > 0) && <label className="pd-preorder">
-        <input type="checkbox" checked={accepted} onChange={event => setAccepted(event.target.checked)} />
+        <input type="checkbox" disabled={adding} checked={accepted} onChange={event => setAccepted(event.target.checked)} />
         Урьдчилсан захиалга {eta.etaMinDays}–{eta.etaMaxDays} хоногийн дараа ирэхийг зөвшөөрч байна.
       </label>}
       {!product.sizes.length ? <span>Дууссан</span> : size && !count ? <>
         <span>{size} · Дууссан</span>
         <Restock key={size} id={product.id} size={size} />
       </> : phone && !sheet ? <div className="phone-buy">
-        <button className="secondary" disabled={!!eta && !accepted} onClick={() => purchase("pickup")}>Дэлгүүрээс авах</button>
-        <button className="primary" disabled={!!eta && !accepted} onClick={() => purchase("delivery")}>
+        <button className="secondary" disabled={adding || (!!eta && !accepted)} onClick={() => purchase("pickup")}>Дэлгүүрээс авах</button>
+        <button className="primary" disabled={adding || (!!eta && !accepted)} onClick={() => purchase("delivery")}>
           {eta ? "Урьдчилж захиалах" : "Шууд авах"}
         </button>
-        <button disabled={!!eta && !accepted} onClick={() => purchase("cart")}>Сагсанд нэмэх</button>
-      </div> : <button className="primary" disabled={!size || (!!eta && !accepted)}
+        <button disabled={adding || (!!eta && !accepted)} onClick={() => purchase("cart")}>Сагсанд нэмэх</button>
+      </div> : <button className="primary" disabled={adding || !size || (!!eta && !accepted)}
         onClick={() => purchase("cart")}>{sheet ? "Сагслах" : "Сагсанд нэмэх"}</button>}
       {added && <Link to="/cart">Сагс харах →</Link>}
       {sheet ? null : onClose ? <Link to={"/product/" + encodeURIComponent(product.id)} onClick={onClose}>Дэлгэрэнгүй →</Link> : <>

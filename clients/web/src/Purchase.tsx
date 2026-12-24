@@ -130,7 +130,7 @@ function addressText(a: Address) {
 }
 
 export function CheckoutPage() {
-  const { user, cart:basket, api, coupons, refresh, beginCheckout, products, saveAddresses } = useStore();
+  const { user, cart:basket, api, coupons, refresh, checkout, products, saveAddresses } = useStore();
   const {state} = useLocation();
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -164,27 +164,12 @@ export function CheckoutPage() {
     retry: false,
   });
   const order = useMutation({
-    mutationFn: async (data: Checkout) => {
-      const {key,complete} = await beginCheckout(data,direct);
-      const clearAttempt = () => {
-        if (sessionStorage.getItem("checkout-key") !== key) return;
-        sessionStorage.removeItem("checkout-key");
-        sessionStorage.removeItem("checkout-signature");
-      };
-      try {
-        if (cartPrices(products,data.items).some((amount,i) => amount !== prices[i])) {
-          void refresh();
-          throw Error("Үнэ өөрчлөгдлөө. Захиалгын дүнг дахин шалгана уу.");
-        }
-        const result = await api.checkout(data,key,user!.id);
-        await complete(result);
-        clearAttempt();
-        return result;
-      } catch (error) {
-        if (error instanceof RequestError && ["checkout_recovery_required","earlier_order_paid"].includes(error.code)) clearAttempt();
-        throw error;
+    mutationFn: (data: Checkout) => checkout(data,direct,() => {
+      if (cartPrices(products,data.items).some((amount,i) => amount !== prices[i])) {
+        void refresh();
+        throw Error("Үнэ өөрчлөгдлөө. Захиалгын дүнг дахин шалгана уу.");
       }
-    },
+    }),
     onSuccess: () => { void refresh(); },
   });
   if (direct && !cart.length) return <p role="alert">Бараагаа дахин сонгоно уу. <Link to="/shop">Дэлгүүр</Link></p>;
@@ -250,7 +235,7 @@ export function CheckoutPage() {
           {order.isPending ? "Захиалга үүсгэж байна…" : "QPay-аар төлөх"}
         </button>
         {api.demo ? <p className="muted">Туршилтын захиалга. Мөнгө шилжихгүй.</p>
-          : <p className="muted">Захиалга үүсэхэд QPay нэхэмжлэх гарна. Төлөхөөс өмнө эцсийн дүнг шалгана уу.</p>}
+          : <p className="muted">Захиалгын тайлбарт вэб захиалгын дугаар нэмэгдэнэ. Захиалга үүсэхэд QPay нэхэмжлэх гарна. Төлөхөөс өмнө эцсийн дүнг шалгана уу.</p>}
       </div>
     </div>
   </section>;
@@ -373,7 +358,13 @@ export function OrderDetail() {
       <div className="purchase-stack">
         <div>Захиалгын дугаар <b>#{o.id}</b><p className="muted">{date(o.createdAt)}</p></div>
         <div role="status">{payments[o.paymentStatus]} · <b>{money(o.total)}</b></div>
-        {o.paymentStatus === "paid" && recoveryKey && match.data && <>
+        {o.paymentStatus === "paid" && recoveryKey && match.isError && <>
+          <p className="error" role="alert">Сагсны захиалгыг шалгаж чадсангүй.</p>
+          <button className="secondary" disabled={match.isFetching} onClick={() => void match.refetch()}>
+            Сагсыг дахин шалгах
+          </button>
+        </>}
+        {o.paymentStatus === "paid" && recoveryKey && match.isSuccess && match.data && <>
           <button className="secondary" disabled={recovery.isPending} onClick={() => recovery.mutate(o)}>
             Төлсөн барааг сагснаас хасах
           </button>

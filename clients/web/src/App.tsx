@@ -10,8 +10,8 @@ import { Account, LoginForm } from "./Account";
 import { Cart, CheckoutPage, Orders, OrderDetail } from "./Purchase";
 import { Coupons, Favorites, Home, Shop } from "./Catalog";
 import { ProductDetail } from "./ProductDetail";
-import { RequestError } from "./requestError";
-import { attachReceipt, cartLimit, changeCart, checkoutHash, editBasket, importGuest, matchesAttempt, mergeLines, readBasket, sameVariant, settleBasket, trackCheckout } from "./basket";
+import { placeCheckout } from "./checkout";
+import { attachReceipt, cartLimit, changeCart, editBasket, importGuest, matchesAttempt, mergeLines, readBasket, sameVariant, settleBasket } from "./basket";
 import { MobileHome, MobileShop, MobileSearch, MobileTabs, MobileHeader, usePhone } from "./Mobile";
 import { stock } from "./pricing";
 
@@ -193,56 +193,12 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
       await edit(current => current.submitting?.token === token
         ? settleBasket(attachReceipt(current,order),order.id,true) : current);
     },
-    beginCheckout:async (data,direct) => {
+    checkout:async (data,direct,checkPrice) => {
       if (!uid) throw Error("Нэвтэрнэ үү.");
-      const token = crypto.randomUUID();
-      // Capture edits before any checkout I/O. A later direct order must never
-      // qualify for manual recovery of an earlier unacknowledged basket.
-      const current = direct ? await edit(b => b.submitting ?
-        {...b,submitting:{...b.submitting,hash:undefined}} : b) : await edit(b => {
-        if (JSON.stringify(b.cart) !== JSON.stringify(data.items)) throw Error("Сагс өөрчлөгдсөн байна. Дахин шалгана уу.");
-        return {...b,preparing:{token,items:data.items}};
-      });
-      // Resolve the existing invoice first, so no second payable invoice can be created.
-      if (!direct) for (const receipt of current.pending ?? []) {
-        const earlier = await api.order(receipt.id);
-        if (earlier.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
-        client.setQueryData(["order",uid,earlier.id],earlier);
-        if (earlier.paymentStatus === "paid") throw new RequestError("earlier_order_paid",earlier.id);
-        if (earlier.status !== "cancelled" && ["pending","awaiting_payment"].includes(earlier.paymentStatus)) {
-          throw new RequestError("earlier_order_open",earlier.id);
-        }
-      }
-      const hash = await checkoutHash(data);
-      const signature = JSON.stringify([uid,direct,hash]);
-      const previous = sessionStorage.getItem("checkout-key");
-      const attempt = current.submitting;
-      // A recovery in this or another tab retires the basket attempt even if
-      // this tab still has the signature of an identical prior purchase.
-      const retry = previous && (direct || attempt?.token === previous)
-        && sessionStorage.getItem("checkout-signature") === signature;
-      const key = retry ? previous : token;
-      if (!direct && attempt?.hash && attempt.items.length && attempt.token !== key) {
-        for (const earlier of await api.orders(false)) {
-          if (earlier.status === "cancelled" || !["paid","pending","awaiting_payment"].includes(earlier.paymentStatus)) continue;
-          if (await matchesAttempt(api,uid,earlier,attempt)) {
-            throw new RequestError(earlier.paymentStatus === "paid" ? "earlier_order_paid" : "earlier_order_open",earlier.id);
-          }
-        }
-      }
-      if (!active.current) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
-      if (!direct) await edit(latest => {
-        if (latest.preparing?.token !== token || (retry && latest.submitting?.token !== key)) {
-          throw Error("Захиалгыг дахин шалгана уу.");
-        }
-        return trackCheckout(latest,key,hash);
-      });
-      sessionStorage.setItem("checkout-key",key);
-      sessionStorage.setItem("checkout-signature",signature);
-      return {key,complete:async order => {
-        if (!active.current || order.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
-        if (!direct) await edit(latest => latest.submitting?.token === key ? attachReceipt(latest,order) : latest);
-      }};
+      return placeCheckout({
+        api,uid,storageKey,edit,checkPrice,active:() => active.current,
+        remember:order => client.setQueryData(["order",uid,order.id],order),
+      },data,direct);
     },
     toggle:id => {
       void edit(current => {

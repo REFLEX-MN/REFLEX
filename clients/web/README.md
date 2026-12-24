@@ -39,7 +39,7 @@ Address edits use an owner-authenticated Firestore transaction on the same user 
 
 Basket edits, favorites and guest transfers use IndexedDB transactions across tabs. The first successful write migrates an older localStorage basket. Other tabs refresh on a broadcast or when they regain focus.
 
-After a lost checkout response, retry the unchanged basket in the same tab to recover the invoice with its original key. The paid receipt also offers manual basket cleanup when the signed-in account and the server’s checkout request fingerprint match the saved attempt. The browser keeps the digest without saving the delivery address or notes. If a linked invoice is still open, pay or cancel it before starting a replacement.
+After a lost checkout response, retry the unchanged basket in the same tab to recover the invoice with its original key. The paid receipt offers manual basket cleanup only when the account, web reference and server request fingerprint match the saved attempt. Connected purchases append a public reference to order notes, which can also appear in courier memos. This distinguishes identical purchases without exposing the retry key or depending on the device clock. Buy Now maintains its own retry key. The browser keeps the digest without saving the delivery address or notes. If a linked invoice is still open, pay or cancel it before starting a replacement.
 
 Choose the checkout mode to match the API deployment.
 

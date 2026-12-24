@@ -68,3 +68,13 @@ test("a superseded login leaves a queued guest import untouched", async () => {
     expect(put).not.toHaveBeenCalled();
   } finally { vi.doUnmock("idb"); vi.resetModules(); }
 });
+
+test("a late receipt or changed attempt invalidates a checkout preflight",async () => {
+  const {commitAttempt} = await import("./checkout");
+  const cart = [{productId:"coat",size:"M",quantity:1}];
+  const snapshot = {cart,favorites:[],preparing:{token:"draft",items:cart}};
+  const receipt = {id:"late",createdAt:"2026-01-01T00:00:00Z",items:cart};
+  expect(() => commitAttempt({...snapshot,pending:[receipt]},snapshot,"draft","hash")).toThrow();
+  expect(() => commitAttempt({...snapshot,submitting:{token:"other",items:cart}},snapshot,"draft","hash")).toThrow();
+  expect(commitAttempt(snapshot,snapshot,"draft","hash").submitting?.token).toBe("draft");
+});

@@ -110,3 +110,29 @@ test("an account switch during checkout cannot authorize the first shopper's ord
   await expect(api.addresses([], "previous-shopper",[])).rejects.toThrow("Нэвтрэлт өөрчлөгдсөн");
   expect(fetch).not.toHaveBeenCalled();
 });
+
+test("identical orders from another checkout cannot match, even when clocks differ",async () => {
+  const {checkoutHash,referencedCheckout,matchesAttempt} = await import("./basket");
+  const api = connected();
+  const items = [{productId:"jacket",size:"M",quantity:1}];
+  const data = {items,deliveryOption:"pickup" as const,notes:"leave at desk"};
+  const body = await referencedCheckout(data,"basket-key");
+  const other = await referencedCheckout(data,"another-key");
+  expect(body.notes).toMatch(/^leave at desk\n\[WEB-[0-9A-F]{20}\]$/);
+  expect(body.notes).not.toEqual(other.notes);
+  expect(await referencedCheckout(data,"basket-key")).toEqual(body);
+  const hash = await checkoutHash(body);
+  const fields:Record<string,string|null|undefined> = {userId:"owner",notes:body.notes,checkoutRequestHash:hash};
+  vi.doMock("firebase/firestore/lite",() => ({
+    getFirestore:vi.fn(),doc:vi.fn(),getDoc:async () => ({get:(key:string) => fields[key]}),
+  }));
+  try {
+    const order = {id:"one",userId:"owner",createdAt:"2001-01-01T00:00:00Z"} as import("@reflex/contracts").Order;
+    const attempt = {items,token:"basket-key",hash};
+    expect(await matchesAttempt(api,"owner",order,attempt)).toBe(true);
+    expect(await matchesAttempt(api,"owner",order,{...attempt,token:"another-key"})).toBe(false);
+    expect(await matchesAttempt(api,"owner",order,{...attempt,hash:"wrong"})).toBe(false);
+    fields.userId = "other";
+    expect(await matchesAttempt(api,"owner",order,attempt)).toBe(false);
+  } finally { vi.doUnmock("firebase/firestore/lite"); }
+});

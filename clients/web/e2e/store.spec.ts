@@ -453,16 +453,7 @@ test("two stale tabs retain both cart and favorite additions", async ({page,cont
   await expect(page.locator(".purchase-line")).toHaveCount(2);
 });
 
-test("manual receipt recovery retires the key before an identical repeat purchase", async ({page}) => {
-  async function checkout(login = false) {
-    await page.goto("/product/18");
-    await page.getByText("Сагсанд нэмэх").click();
-    await page.getByRole("link",{name:"Сагс (1)"}).click();
-    await page.getByText("Худалдан авах").click();
-    if (login) await signIn(page);
-    await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
-  }
-  await checkout(true);
+async function loseInvoiceResponse(page:Page) {
   // The demo commits the order before the browser receives the reply.
   await page.evaluate(() => {
     const write = Storage.prototype.setItem;
@@ -476,6 +467,19 @@ test("manual receipt recovery retires the key before an identical repeat purchas
   });
   await page.getByText("QPay-аар төлөх").click();
   await expect(page.getByText("Lost invoice response")).toBeVisible();
+}
+
+test("manual receipt recovery retires the key before an identical repeat purchase", async ({page}) => {
+  async function checkout(login = false) {
+    await page.goto("/product/18");
+    await page.getByText("Сагсанд нэмэх").click();
+    await page.getByRole("link",{name:"Сагс (1)"}).click();
+    await page.getByText("Худалдан авах").click();
+    if (login) await signIn(page);
+    await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  }
+  await checkout(true);
+  await loseInvoiceResponse(page);
   await page.goto("/orders");
   await page.locator(".purchase-row").first().click();
   const first = page.url();
@@ -489,4 +493,140 @@ test("manual receipt recovery retires the key before an identical repeat purchas
   await expect(page.getByText("Туршилтаар төлөх")).toBeVisible();
   await page.goto("/orders");
   await expect(page.locator(".purchase-row")).toHaveCount(2);
+});
+
+test("a paid direct order with a lost response does not capture the next purchase",async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  async function pickup() {
+    await page.goto("/product/18");
+    await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  }
+  await pickup();
+  await signIn(page);
+  await loseInvoiceResponse(page);
+  await page.goto("/orders");
+  await page.locator(".purchase-row").first().click();
+  await page.getByText("Туршилтаар төлөх").click();
+  await expect(page.getByText("Захиалгын явц")).toBeVisible();
+  const first = page.url();
+  await pickup();
+  await page.getByText("QPay-аар төлөх").click();
+  await expect(page.getByText("Туршилтаар төлөх")).toBeVisible();
+  expect(page.url()).not.toBe(first);
+  await page.goto("/orders");
+  await expect(page.locator(".purchase-row")).toHaveCount(2);
+});
+
+test("failed Buy Now preserves basket verification and a failed match can be retried",async ({page}) => {
+  await page.goto("/product/18");
+  await page.getByText("Сагсанд нэмэх").click();
+  await page.getByRole("link",{name:"Сагс (1)"}).click();
+  await page.getByText("Худалдан авах").click();
+  await signIn(page);
+  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  await loseInvoiceResponse(page);
+  const attempt = (await storedBasket(page,true)).submitting;
+  await page.setViewportSize({width:390,height:844});
+  await page.goto("/product/18");
+  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key,value) {
+      if (key.startsWith("reflex.demo.v1.")) throw Error("Direct checkout unavailable");
+      write.call(this,key,value);
+    };
+  });
+  await page.getByText("QPay-аар төлөх").click();
+  await expect(page.getByText("Direct checkout unavailable")).toBeVisible();
+  expect((await storedBasket(page,true)).submitting).toEqual(attempt);
+  await page.goto("/orders");
+  await page.locator(".purchase-row").first().click();
+  // Make only the demo's attempt index unavailable, leaving the order readable.
+  const attempts = await page.evaluate(() => {
+    const key = "reflex.demo.v1." + localStorage.getItem("reflex.demo.v1");
+    const record = JSON.parse(localStorage.getItem(key)!);
+    localStorage.setItem(key,JSON.stringify({...record,attempts:null}));
+    return record.attempts;
+  });
+  await page.getByText("Туршилтаар төлөх").click();
+  await expect(page.getByText("Сагсны захиалгыг шалгаж чадсангүй.")).toBeVisible();
+  await page.evaluate(attempts => {
+    const key = "reflex.demo.v1." + localStorage.getItem("reflex.demo.v1");
+    const record = JSON.parse(localStorage.getItem(key)!);
+    localStorage.setItem(key,JSON.stringify({...record,attempts}));
+  },attempts);
+  await page.getByText("Сагсыг дахин шалгах").click();
+  await page.getByText("Төлсөн барааг сагснаас хасах").click();
+  await expect(page.getByRole("link",{name:"Сагс (0)"})).toBeVisible();
+});
+
+test("a quick add can commit once without closing a later dialog",async ({page}) => {
+  await page.goto("/");
+  await page.getByRole("button",{name:"Ноосон малгай нэмэх"}).click();
+  // Keep an IndexedDB transaction alive while the user closes and reopens the sheet.
+  await page.evaluate(() => new Promise<void>(resolve => {
+    const request = indexedDB.open("reflex-web-baskets");
+    request.onsuccess = () => {
+      const db = request.result;
+      const tx = db.transaction("baskets","readwrite");
+      let hold = true;
+      window.addEventListener("release-basket",() => { hold = false; },{once:true});
+      const read = () => {
+        tx.objectStore("baskets").get("hold").onsuccess = () => { if (hold) read(); else db.close(); };
+      };
+      read();
+      resolve();
+    };
+  }));
+  const dialog = page.getByRole("dialog");
+  const button = dialog.getByText("Сагсанд нэмэх");
+  await button.evaluate(node => { if (node instanceof HTMLButtonElement) { node.click(); node.click(); } });
+  await expect(button).toBeDisabled();
+  await dialog.getByLabel("Хаах").click();
+  await page.getByRole("button",{name:"Shell хүрэм нэмэх"}).click();
+  await page.evaluate(() => window.dispatchEvent(new Event("release-basket")));
+  await expect.poll(async () => (await storedBasket(page))?.cart[0]?.quantity).toBe(1);
+  await expect(dialog).toContainText("Shell хүрэм");
+});
+
+test("a competing tab cannot displace an in-flight checkout",async ({page,context}) => {
+  await page.goto("/product/18");
+  await page.getByText("Сагсанд нэмэх").click();
+  await page.getByRole("link",{name:"Сагс (1)"}).click();
+  await page.getByText("Худалдан авах").click();
+  await signIn(page);
+  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  const second = await context.newPage();
+  await second.goto("/checkout?delivery=pickup");
+  await expect(second.getByText("QPay-аар төлөх")).toBeEnabled();
+  // Hold the first tab's transaction at its final basket commit.
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function(value,key) {
+      const result = put.call(this,value,key);
+      if (value?.pending?.length) {
+        IDBObjectStore.prototype.put = put;
+        document.body.dataset.attaching = "yes";
+        let hold = true;
+        window.addEventListener("release-receipt",() => { hold = false; },{once:true});
+        const read = () => {
+          this.get("hold").onsuccess = () => { if (hold) read(); };
+        };
+        read();
+      }
+      return result;
+    };
+  });
+  await page.getByText("QPay-аар төлөх").click();
+  await expect(page.locator("body")).toHaveAttribute("data-attaching","yes");
+  try {
+    await second.getByText("QPay-аар төлөх").click();
+    await expect(second.getByText("Төлбөрийн хүсэлтийг шалгаж байна. Түр хүлээнэ үү.")).toBeVisible();
+  } finally {
+    await page.evaluate(() => window.dispatchEvent(new Event("release-receipt")));
+  }
+  await expect(page.getByText("Туршилтаар төлөх")).toBeVisible();
+  expect((await storedBasket(page,true)).pending).toHaveLength(1);
+  await second.goto("/orders");
+  await expect(second.locator(".purchase-row")).toHaveCount(1);
 });

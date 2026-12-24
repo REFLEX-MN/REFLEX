@@ -14,8 +14,7 @@ export interface Store extends Catalog {
   canRecover: (order:Order) => Promise<boolean>;
   recover: (order:Order) => Promise<void>;
   saveAddresses: (addresses: Address[]) => Promise<void>;
-  beginCheckout: (data:Checkout, direct:boolean) =>
-    Promise<{key:string,complete:(order:Order) => Promise<void>}>;
+  checkout: (data:Checkout, direct:boolean, checkPrice:()=>void) => Promise<Order>;
   add: (line: Line) => Promise<boolean>;
   favorites: string[];
   toggle: (productId: string) => void;
