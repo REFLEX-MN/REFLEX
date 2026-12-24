@@ -69,9 +69,10 @@ async function requestBoxfoxToken(): Promise<string> {
     return token;
 }
 
-async function authedBoxfoxRequest<T>(path: string, init: RequestInit): Promise<T> {
+async function authedBoxfoxRequest<T>(path: string, init: RequestInit, beforeSubmit?: () => Promise<void>): Promise<T> {
     const boxfoxConfig = getBoxfoxConfig();
     const token = await getBoxfoxToken();
+    await beforeSubmit?.();
     const response = await fetch(`${boxfoxConfig.baseUrl}${path}`, {
         ...init,
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -118,14 +119,14 @@ export type BoxfoxOrderInput = {
     products: Array<{ code: string; qty: number }>;
 };
 
-export async function createBoxfoxOrder(input: BoxfoxOrderInput, beforeV3Submit?: () => Promise<void>): Promise<{ id?: number; sid?: string }> {
+export async function createBoxfoxOrder(input: BoxfoxOrderInput, beforeSubmit?: () => Promise<void>): Promise<{ id?: number; sid?: string }> {
     const config = getBoxfoxConfig();
-    if (config.useV3) return v3.createOrder(config, input, beforeV3Submit);
+    if (config.useV3) return v3.createOrder(config, input, beforeSubmit);
     if (input.horooId >= 10_000) badRequest("boxfox_area_invalid", "Address requires Boxfox 3.0");
     return authedBoxfoxRequest<{ id?: number; sid?: string }>("/order_create", {
         method: "POST",
         body: JSON.stringify(input),
-    });
+    }, beforeSubmit);
 }
 
 export async function deleteBoxfoxOrder(sid: string, remoteId?: string, source: "order" | "callback" | "submission" = "order"): Promise<{ deleted?: boolean; sid?: string }> {

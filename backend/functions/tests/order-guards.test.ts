@@ -2511,6 +2511,30 @@ describe("order and bootstrap guards", () => {
         }
     });
 
+    it("preserves the original read receipt when a courier moves an order back to shipped", async () => {
+        vi.stubEnv("BOXFOX_ENABLED", "true");
+        vi.stubEnv("BOXFOX_API_VERSION", "3");
+        const provider = await import("../src/lib/providers/boxfox");
+        const lookup = vi.spyOn(provider, "listBoxfoxOrders").mockResolvedValue({
+            list: [{ remoteId: "retry", sid: "v3:old", status: "OUT_FOR_DELIVERY" }],
+        });
+        try {
+            seedBoxfoxRetry();
+            setStoredDoc("orders", "retry", { status: "processing" }, { merge: true });
+            const original = { isRead: true, createdAt: nextTimestamp() };
+            setStoredDoc("notifications", "order_status_retry_shipped", original);
+            const { retryFailedBoxfoxDeliveries } = await import("../src/routes");
+            await retryFailedBoxfoxDeliveries();
+            expect(getStoredDoc("orders", "retry")?.data.status).toBe("shipped");
+            expect(getStoredDoc("notifications", "order_status_retry_shipped")?.data).toMatchObject({
+                ...original, payload: { status: "shipped" },
+            });
+        } finally {
+            lookup.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("does not advance a dispatch if a return wins the commit race", async () => {
         vi.stubEnv("BOXFOX_ENABLED", "true");
         vi.stubEnv("BOXFOX_API_VERSION", "3");
@@ -2649,6 +2673,34 @@ describe("order and bootstrap guards", () => {
         }
     });
 
+    it("holds stock while a legacy create races local cancellation", async () => {
+        vi.stubEnv("BOXFOX_ENABLED", "true");
+        vi.stubEnv("BOXFOX_API_VERSION", "1");
+        const provider = await import("../src/lib/providers/boxfox");
+        const create = vi.spyOn(provider, "createBoxfoxOrder").mockImplementation(async (_, beforeSubmit) => {
+            await beforeSubmit?.();
+            await app.inject({
+                method: "PATCH", url: "/v1/admin/orders/retry/status",
+                headers: { authorization: "Bearer admin-token", "idempotency-key": "legacy-race" },
+                payload: { status: "cancelled" },
+            });
+            return { sid: "late" };
+        });
+        try {
+            seedBoxfoxRetry({ attempts: 0, boxfoxVersion: 1, v3Submitted: false });
+            setStoredDoc("orders", "retry", { deliveryJob: getStoredDoc("deliveryJobs", "retry")?.data }, { merge: true });
+            const { retryFailedBoxfoxDeliveries } = await import("../src/routes");
+            await retryFailedBoxfoxDeliveries();
+            expect(getStoredDoc("orders", "retry")?.data).toMatchObject({
+                status: "cancelled", inventoryReserved: true, deliveryJob: { status: "failed_terminal", externalId: "late" },
+            });
+            expect(getStoredDoc("products", "product_retry")?.data.stock).toEqual({ M: 3 });
+        } finally {
+            create.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("does not claim a legacy cancellation succeeded just because the order was cancelled", async () => {
         vi.stubEnv("BOXFOX_ENABLED", "true");
         vi.stubEnv("BOXFOX_API_VERSION", "1");
@@ -2782,7 +2834,7 @@ describe("order and bootstrap guards", () => {
         }
     });
 
-    it("blocks a legacy cancellation on the wrong API before changing stock or order status", async () => {
+    it("stops local fulfillment but holds stock when the legacy courier cannot be cancelled on v3", async () => {
         vi.stubEnv("BOXFOX_ENABLED", "true");
         vi.stubEnv("BOXFOX_API_VERSION", "3");
         try {
@@ -2794,10 +2846,11 @@ describe("order and bootstrap guards", () => {
                 headers: { authorization: "Bearer admin-token", "idempotency-key": "legacy-cancel" },
                 payload: { status: "cancelled" },
             });
-            expect(response.statusCode).toBe(409);
-            expect(response.json().code).toBe("boxfox_version_mismatch");
-            expect(getStoredDoc("deliveryJobs", "cancel_legacy")?.data).toMatchObject(job);
-            expect(getStoredDoc("orders", "cancel_legacy")?.data).toMatchObject({ status: "confirmed", inventoryReserved: true });
+            expect(response.statusCode).toBe(200);
+            expect(getStoredDoc("deliveryJobs", "cancel_legacy")?.data).toMatchObject({
+                externalId: "legacy", status: "failed_terminal", lastError: expect.stringContaining("unconfirmed"),
+            });
+            expect(getStoredDoc("orders", "cancel_legacy")?.data).toMatchObject({ status: "cancelled", inventoryReserved: true });
         } finally {
             vi.unstubAllEnvs();
         }
@@ -4393,14 +4446,18 @@ describe("order and bootstrap guards", () => {
             updatedAt: nextTimestamp(),
         });
 
-        const response = await app.inject({
+        const { waitUntilBlocked } = holdTransactionCommits();
+        const deleting = app.inject({
             method: "DELETE",
             url: "/v1/me",
-            headers: {
-                authorization: "Bearer customer-one-token",
-            },
+            headers: { authorization: "Bearer customer-one-token" },
         });
-
+        // A delivery notification lands while account deletion is settling the unpaid invoice.
+        await waitUntilBlocked;
+        setStoredDoc("notifications", "order_status_other_shipped", { userId: "customer_one" });
+        await releaseTransactionCommits();
+        const response = await deleting;
+        expect(getStoredDoc("notifications", "order_status_other_shipped")).toBeUndefined();
         expect(response.statusCode).toBe(200);
         expect(getStoredDoc("users", "customer_one")).toBeUndefined();
         // Nobody can pay this order any more: it must land in a terminal
