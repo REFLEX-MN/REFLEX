@@ -197,6 +197,10 @@ const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit
     if (url.includes("/invoice/")) {
         if (init?.method === "DELETE") {
             const invoiceId = decodeURIComponent(url.slice(url.lastIndexOf("/") + 1));
+            if (failedDeleteInvoiceIds.has(invoiceId) && paidDuringDeleteInvoiceIds.has(invoiceId)) {
+                markQPayInvoicePaid(25000);
+                return { ok: false, status: 400, json: async () => ({ error: "INVOICE_PAID" }) };
+            }
             if (failedDeleteInvoiceIds.has(invoiceId)) {
                 return { ok: false, status: 500, text: async () => "boom", json: async () => ({}) };
             }
@@ -4563,6 +4567,24 @@ describe("order and bootstrap guards", () => {
             paidDuringDeleteInvoiceIds.add(invoiceId);
             const response = await staffCancel(orderId, "top-up");
             expect(response.json()).toMatchObject({ status: "cancelled", refundRequest: { amount: 25000 } });
+            expect(getStoredDoc("orders", orderId)?.data.qpayCancellationReceipt).toEqual({ invoiceId, paidAmount: 25000 });
+        });
+
+        it("recovers a top-up when QPay refuses DELETE because the invoice is now paid", async () => {
+            const { orderId, invoiceId, productId } = seedOpenOrder("delete_paid");
+            markQPayInvoicePaid(7000);
+            failedDeleteInvoiceIds.add(invoiceId);
+            paidDuringDeleteInvoiceIds.add(invoiceId);
+            expect((await staffCancel(orderId, "refused")).statusCode).toBeGreaterThanOrEqual(500);
+            expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 3 });
+            const { reconcilePendingPayments } = await import("../src/routes");
+            await reconcilePendingPayments();
+            expect(getStoredDoc("orders", orderId)?.data).toMatchObject({
+                status: "cancelled", paymentStatus: "paid", refundRequest: { amount: 25000 },
+                qpayCancellationReceipt: { invoiceId, paidAmount: 25000 },
+            });
+            expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 4 });
+            expect(getStoredDoc("deliveryJobs", orderId)).toBeUndefined();
         });
 
         it("keeps the stock hold when a partially paid invoice cannot be closed", async () => {
@@ -4615,6 +4637,37 @@ describe("order and bootstrap guards", () => {
             expect(cancelled.statusCode).toBe(409);
             expect(getStoredDoc("orders", orderId)?.data).toMatchObject({ status: "confirmed", refundRequest: requested.json() });
             expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 3 });
+        });
+
+        it("requests only the unrefunded balance after a confirmed partial refund", async () => {
+            const { orderId, productId } = seedReleaseOrder("remaining_refund", {}, 30000);
+            const reference = (key: string, externalReference: string, amount: number) => app.inject({
+                method: "POST", url: `/v1/admin/orders/${orderId}/refund-request`,
+                headers: { authorization: "Bearer admin-token", "idempotency-key": key },
+                payload: { reason: "overpayment", amount, externalReference },
+            });
+            expect((await reference("first", "bank-1", 5000)).statusCode).toBe(200);
+            const first = (await staffCancel(orderId, "confirmed-first", "refunded")).json();
+            expect(first).toMatchObject({ status: "confirmed", paymentStatus: "paid", refundRequest: { status: "confirmed" } });
+            const cancelled = await staffCancel(orderId, "remaining");
+            expect(cancelled.statusCode).toBe(200);
+            const balance = cancelled.json().refundRequest;
+            expect(balance).toMatchObject({ amount: 25000, externalReference: null, status: "requested" });
+            expect((await staffCancel(orderId, "retry")).json().refundRequest).toEqual(balance);
+            for (const collection of ["orders", "payments"]) {
+                expect(getStoredDoc(collection, orderId)?.data).toMatchObject({
+                    priorConfirmedRefund: first.refundRequest, refundRequest: balance,
+                });
+            }
+            expect((await reference("duplicate", "bank-1", 25000)).statusCode).toBe(409);
+            expect((await reference("second", "bank-2", 25000)).statusCode).toBe(200);
+            const settled = await staffCancel(orderId, "confirmed-second", "refunded");
+            expect(settled.json()).toMatchObject({ status: "cancelled", paymentStatus: "refunded" });
+            expect(getStoredDoc("payments", orderId)?.data).toMatchObject({
+                status: "refunded", priorConfirmedRefund: first.refundRequest,
+                refundRequest: { status: "confirmed", amount: 25000, externalReference: "bank-2" },
+            });
+            expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 4 });
         });
 
         it("keeps an existing full refund reference when cancelling a paid order", async () => {

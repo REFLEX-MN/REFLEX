@@ -4683,8 +4683,8 @@ async function closeQPayInvoice(
     }
     // A partially paid invoice may still accept more money. Save the verified
     // amount before DELETE because QPay may forget the invoice immediately.
-    if (first.isPaid && amount != null && amount > received) {
-        received = await db.runTransaction(async (transaction) => {
+    async function saveReceipt(amount: number) {
+        return db.runTransaction(async (transaction) => {
             const latest = await transaction.get(current.ref);
             const data = latest.data() || {};
             if (data.paymentSession?.invoiceId !== invoiceId || hasDispatchedInventory(data)
@@ -4696,6 +4696,14 @@ async function closeQPayInvoice(
             transaction.set(current.ref, { qpayCancellationReceipt: { invoiceId, paidAmount } }, { merge: true });
             return paidAmount;
         });
+    }
+    if (first.isPaid && amount != null && amount > received) {
+        received = await saveReceipt(amount);
+    }
+    // A top-up may have made the invoice fully paid and no longer deletable.
+    // A verified full receipt is sufficient even after an earlier failed DELETE.
+    if (received > 0 && received >= asNumber(current.get("total"))) {
+        return { isPaid: true, paidAmount: received };
     }
     if (first.missing || (received && current.get("qpayInvoiceDeletedAt"))) {
         return received ? { isPaid: true, paidAmount: received } : first;
@@ -4713,6 +4721,9 @@ async function closeQPayInvoice(
         }, { merge: true });
     });
     const second = await checkQPayInvoiceState(invoiceId);
+    if ((options.staffCancel || received) && second.isPaid && second.paidAmount != null && second.paidAmount > received) {
+        received = await saveReceipt(second.paidAmount);
+    }
     if (received && (!second.isPaid || (second.paidAmount != null && second.paidAmount < received))) {
         return { isPaid: true, paidAmount: received };
     }
@@ -4968,10 +4979,12 @@ async function confirmOrderRefund(orderId: string, requestedStatus: Order["statu
         const paidAmount = asNumber(paymentSnapshot.get("paidAmount"), asNumber(paymentSession?.paidAmount));
         const receivedAmount = paidAmount > 0 ? paidAmount : asNumber(orderData.total);
         const refundAmount = refundRequest.amount ?? asNumber(orderData.total);
-        if (refundAmount <= 0 || refundAmount > receivedAmount) {
+        const priorAmount = asNumber(orderData.priorConfirmedRefund?.amount);
+        const outstanding = receivedAmount - priorAmount;
+        if (refundAmount <= 0 || refundAmount > outstanding) {
             badRequest("refund_amount_invalid", "Refund amount must not exceed the received payment");
         }
-        const fullyRefunded = refundAmount === receivedAmount;
+        const fullyRefunded = refundAmount === outstanding;
         const goodsDispatched = hasDispatchedInventory(orderData);
         let nextStatus = previousStatus;
         if (fullyRefunded && !goodsDispatched) {
@@ -8084,6 +8097,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 // The payment may have completed before staff opened this order,
                 // or while an explicit paid + cancelled request was verifying it.
                 let cancellationRefund: z.infer<typeof RefundRequestSchema> | undefined;
+                let priorConfirmedRefund: z.infer<typeof RefundRequestSchema> | undefined;
                 if (body.status === "cancelled" && orderData.paymentMethod === "qpay" && currentPaymentStatus === "paid") {
                     const payment = await transaction.get(paymentRef);
                     const received = asNumber(payment.get("paidAmount"),
@@ -8092,20 +8106,29 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                         conflict("payment_amount_mismatch", "A paid cancellation requires a positive receipt");
                     }
                     const existing = orderData.refundRequest || payment.get("refundRequest");
-                    const partial = existing && existing.amount != null && existing.amount < received;
-                    // Only expand an unreferenced automatic overpayment request.
-                    // A manual or settled refund requires a staff decision.
-                    if (partial && currentStatus !== "cancelled" && (existing.status !== "requested"
-                        || existing.externalReference || existing.requestedBy !== "system:qpay")) {
-                        conflict("refund_amount_conflict", "Resolve the existing partial refund before cancellation");
-                    }
-                    if (received > 0 && (!existing || (partial && currentStatus !== "cancelled"))) {
+                    const existingAmount = existing?.amount ?? asNumber(orderData.total);
+                    if (received > 0 && !existing) {
                         cancellationRefund = automaticQPayRefund(orderId, received, "QPay payment on a cancelled order");
+                    } else if (existing && existingAmount < received && currentStatus !== "cancelled") {
+                        // Preserve settled money and its bank reference. Only the
+                        // remaining balance can be requested on cancellation.
+                        if (existing.status === "confirmed" && existing.externalReference && !orderData.priorConfirmedRefund) {
+                            priorConfirmedRefund = RefundRequestSchema.parse({ ...existing, amount: existingAmount });
+                            cancellationRefund = automaticQPayRefund(orderId, received - existingAmount, "Remaining QPay balance on a cancelled order");
+                        } else if (existing.status === "requested" && !existing.externalReference && existing.requestedBy === "system:qpay") {
+                            cancellationRefund = automaticQPayRefund(orderId, received, "QPay payment on a cancelled order");
+                        } else {
+                            conflict("refund_amount_conflict", "Confirm the existing partial refund before cancellation");
+                        }
                     }
                 }
+                const refundUpdate = {
+                    ...(cancellationRefund ? { refundRequest: cancellationRefund } : {}),
+                    ...(priorConfirmedRefund ? { priorConfirmedRefund } : {}),
+                };
                 const orderUpdate: Record<string, unknown> = {
                     status: body.status,
-                    ...(cancellationRefund ? { refundRequest: cancellationRefund } : {}),
+                    ...refundUpdate,
                     paymentStatus: nextPaymentStatus,
                     ...deletedCustomerOrderDataPatch(orderData.userId, body.status),
                     updatedAt: serverTimestamp(),
@@ -8132,7 +8155,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 transaction.set(ref, orderUpdate, { merge: true });
                 if (body.paymentStatus || closeUnpaid || cancellationRefund) {
                     transaction.set(paymentRef, {
-                        ...(cancellationRefund ? { refundRequest: cancellationRefund } : {}),
+                        ...refundUpdate,
                         status: nextPaymentStatus,
                         updatedAt: serverTimestamp(),
                     }, { merge: true });
@@ -8254,6 +8277,9 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                     const refundRequest = RefundRequestSchema.parse(existingRefundRequest);
                     const externalReference = body.externalReference;
                     if (externalReference && externalReference !== refundRequest.externalReference) {
+                        if (snapshot.get("priorConfirmedRefund")?.externalReference === externalReference.trim()) {
+                            conflict("refund_reference_conflict", "This settlement reference was already used for a partial refund");
+                        }
                         if (refundRequest.status === "confirmed" || refundRequest.externalReference?.trim()) {
                             conflict("refund_reference_conflict", "The refund already has a settlement reference");
                         }
