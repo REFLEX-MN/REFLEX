@@ -148,6 +148,10 @@ export function extractOrderIdFromBoxfoxRow(row: Record<string, unknown>) {
         return directRemoteId.trim();
     }
 
+    if (typeof row.comment === "string") {
+        const marker = row.comment.match(/^\[REFLEX_ORDER_ID:([A-Za-z0-9_-]+)\]/);
+        if (marker) return marker[1];
+    }
     for (const key of ["memo", "memo1", "memoJolooch"]) {
         const raw = row[key];
         if (typeof raw !== "string") continue;
@@ -160,7 +164,10 @@ export function extractOrderIdFromBoxfoxRow(row: Record<string, unknown>) {
 
 export function normalizeBoxfoxDeliveryStatus(value: unknown): DeliveryStatus {
     const status = typeof value === "string" ? value.trim().toLowerCase() : "";
-    if (status.includes("deliver")) return "delivered";
+    if (status === "created") return "pending";
+    if (status === "out_for_delivery" || status === "postponed") return "sent";
+    if (status === "returned" || status === "pickup_return") return "failed_terminal";
+    if (["delivered", "delivered successfully", "delivered to customer", "delivery completed"].includes(status)) return "delivered";
     if (status.includes("cancel")) return "cancelled";
     if (status.includes("queue") || status.includes("pending")) return "queued";
     if (status.includes("error") || status.includes("fail")) return "failed_retryable";
@@ -218,6 +225,7 @@ export function nextDeliveryFailureState(attempts: number) {
 
 export function shouldQueueBoxfoxDeliveryJob(raw: Record<string, unknown> | null | undefined) {
     const status = readString(raw?.status).toLowerCase() as DeliveryStatus;
+    if (status === "pending" && readString(raw?.externalId)) return false;
     return !NON_QUEUEABLE_DELIVERY_STATUSES.has(status);
 }
 

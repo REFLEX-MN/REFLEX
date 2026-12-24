@@ -1,5 +1,6 @@
 import { getBoxfoxConfig } from "../../config";
 import { badRequest, conflict } from "../errors";
+import * as v3 from "./boxfox-v3";
 
 type BoxfoxTokenCache = {
     token: string;
@@ -68,9 +69,10 @@ async function requestBoxfoxToken(): Promise<string> {
     return token;
 }
 
-async function authedBoxfoxRequest<T>(path: string, init: RequestInit): Promise<T> {
+async function authedBoxfoxRequest<T>(path: string, init: RequestInit, beforeSubmit?: () => Promise<void>): Promise<T> {
     const boxfoxConfig = getBoxfoxConfig();
     const token = await getBoxfoxToken();
+    await beforeSubmit?.();
     const response = await fetch(`${boxfoxConfig.baseUrl}${path}`, {
         ...init,
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -90,6 +92,7 @@ async function authedBoxfoxRequest<T>(path: string, init: RequestInit): Promise<
 
 export async function fetchBoxfoxGeoMetadata() {
     const boxfoxConfig = getBoxfoxConfig();
+    if (boxfoxConfig.useV3) return v3.fetchGeoMetadata(boxfoxConfig);
     const response = await fetch(`${boxfoxConfig.baseUrl}/duureg_list`, {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
@@ -107,21 +110,39 @@ export async function fetchBoxfoxGeoMetadata() {
     };
 }
 
-export async function createBoxfoxOrder(input: {
+export type BoxfoxOrderInput = {
     phone: string;
     horooId: number;
     address: string;
     memo: string;
     remoteId: string;
     products: Array<{ code: string; qty: number }>;
-}) {
-    return authedBoxfoxRequest<{ id?: number; sid?: string }>("/order_create", {
-        method: "POST",
-        body: JSON.stringify(input),
-    });
+};
+
+function legacyHandle(value: unknown) {
+    if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return String(value);
+    if (typeof value !== "string") return "";
+    const handle = value.trim();
+    return handle.startsWith("v3:") ? "" : handle;
 }
 
-export async function deleteBoxfoxOrder(sid: string) {
+export async function createBoxfoxOrder(input: BoxfoxOrderInput, beforeSubmit?: () => Promise<void>): Promise<{ id?: number; sid?: string }> {
+    const config = getBoxfoxConfig();
+    if (config.useV3) return v3.createOrder(config, input, beforeSubmit);
+    if (input.horooId >= 10_000) badRequest("boxfox_area_invalid", "Address requires Boxfox 3.0");
+    const result = await authedBoxfoxRequest<{ id?: unknown; sid?: unknown } | null>("/order_create", {
+        method: "POST",
+        body: JSON.stringify(input),
+    }, beforeSubmit);
+    const sid = legacyHandle(result?.sid) || legacyHandle(result?.id);
+    if (!sid) conflict("boxfox_order_invalid", "Missing or invalid legacy Boxfox order ID");
+    return { sid };
+}
+
+export async function deleteBoxfoxOrder(sid: string, remoteId?: string, source: "order" | "callback" | "submission" = "order"): Promise<{ deleted?: boolean; sid?: string }> {
+    const config = getBoxfoxConfig();
+    if (config.useV3) return v3.deleteOrder(config, sid, remoteId, source);
+    if (source === "submission" || sid.startsWith("v3:")) badRequest("boxfox_order_invalid", "Cancellation requires Boxfox 3.0");
     return authedBoxfoxRequest<{ deleted?: boolean }>("/order_delete", {
         method: "POST",
         body: JSON.stringify({ sid }),
@@ -129,6 +150,8 @@ export async function deleteBoxfoxOrder(sid: string) {
 }
 
 export async function listBoxfoxOrders() {
+    const config = getBoxfoxConfig();
+    if (config.useV3) return v3.listOrders(config);
     return authedBoxfoxRequest<{ list?: Array<Record<string, unknown>> }>("/order_list", {
         method: "GET",
     });
