@@ -4518,6 +4518,136 @@ describe("order and bootstrap guards", () => {
             });
         }
 
+        it.each([undefined, "paid"])("cancels a partial QPay payment and refunds only the amount received (%s)", async (status) => {
+            const { orderId, invoiceId, productId } = seedOpenOrder("staff_partial");
+            markQPayInvoicePaid(7000);
+            const response = await staffCancel(orderId, "partial-cancel", status);
+            expect(response.statusCode).toBe(200);
+            expect(deletedQPayInvoiceIds).toEqual([invoiceId]);
+            expect(checkedQPayInvoiceIds).toEqual([invoiceId, invoiceId]);
+            expect(response.json()).toMatchObject({
+                status: "cancelled", paymentStatus: "paid", paymentSession: { paidAmount: 7000 },
+                refundRequest: { amount: 7000, status: "requested" },
+            });
+            expect(getStoredDoc("payments", orderId)?.data).toMatchObject({
+                status: "paid", paidAmount: 7000, refundRequest: response.json().refundRequest,
+            });
+            expect(getStoredDoc("deliveryJobs", orderId)).toBeUndefined();
+            expect((await app.inject({
+                method: "POST", url: `/v1/admin/orders/${orderId}/refund-request`,
+                headers: { authorization: "Bearer admin-token", "idempotency-key": "partial-reference" },
+                payload: { reason: "cancelled", externalReference: "bank-partial", amount: 7000 },
+            })).statusCode).toBe(200);
+            const confirmed = await staffCancel(orderId, "partial-confirm", "refunded");
+            expect(confirmed.json()).toMatchObject({ paymentStatus: "refunded", refundRequest: { status: "confirmed", amount: 7000 } });
+            expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 4 });
+        });
+
+        it("recovers a staff partial payment if the recheck fails and QPay forgets the invoice", async () => {
+            const { orderId, invoiceId, productId } = seedOpenOrder("lost_recheck");
+            markQPayInvoicePaid(7000);
+            forgetOnDeleteInvoiceIds.add(invoiceId);
+            expect((await staffCancel(orderId, "recheck")).statusCode).toBeGreaterThanOrEqual(500);
+            expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 3 });
+            const { reconcilePendingPayments } = await import("../src/routes");
+            await reconcilePendingPayments();
+            expect(getStoredDoc("orders", orderId)?.data).toMatchObject({
+                status: "cancelled", paymentStatus: "paid", refundRequest: { status: "requested", amount: 7000 },
+            });
+            expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 4 });
+        });
+
+        it("refunds the full QPay receipt when more money arrives during partial cancellation", async () => {
+            const { orderId, invoiceId } = seedOpenOrder("partial_top_up");
+            markQPayInvoicePaid(7000);
+            paidDuringDeleteInvoiceIds.add(invoiceId);
+            const response = await staffCancel(orderId, "top-up");
+            expect(response.json()).toMatchObject({ status: "cancelled", refundRequest: { amount: 25000 } });
+        });
+
+        it("keeps the stock hold when a partially paid invoice cannot be closed", async () => {
+            const { orderId, invoiceId, productId } = seedOpenOrder("partial_delete_failed");
+            markQPayInvoicePaid(7000);
+            failedDeleteInvoiceIds.add(invoiceId);
+            expect((await staffCancel(orderId, "partial-fail")).statusCode).toBeGreaterThanOrEqual(500);
+            expect(getStoredDoc("orders", orderId)?.data.status).toBe("pending");
+            expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 3 });
+            failedDeleteInvoiceIds.clear();
+            expect((await staffCancel(orderId, "partial-retry")).json().refundRequest.amount).toBe(7000);
+        });
+
+        it.each([undefined, "paid"])("creates a single refund on a previously paid QPay cancellation (%s)", async (status) => {
+            const { orderId, productId } = seedReleaseOrder("paid_cancel", {}, 30000);
+            const response = await staffCancel(orderId, "already-paid", status);
+            expect(response.statusCode).toBe(200);
+            const refund = response.json().refundRequest;
+            expect(refund).toMatchObject({ amount: 30000, status: "requested", requestedBy: "system:qpay" });
+            expect(getStoredDoc("payments", orderId)?.data.refundRequest).toEqual(refund);
+            expect((await staffCancel(orderId, "already-paid-again")).json().refundRequest).toEqual(refund);
+            expect(listCollectionDocs("orderEvents").filter((doc) => doc.data.type === "refund_requested_automatically")).toHaveLength(1);
+            expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 4 });
+            expect(checkedQPayInvoiceIds).toEqual([]);
+        });
+
+        it("expands an unreferenced overpayment request to the full received amount", async () => {
+            const { orderId, invoiceId } = seedOpenOrder("overpaid_cancel");
+            markQPayInvoicePaid(30000);
+            const webhook = await app.inject({
+                method: "POST", url: "/v1/webhooks/qpay", headers: { "x-webhook-secret": "qpay-test-secret" },
+                payload: { orderId, invoice_id: invoiceId },
+            });
+            expect(webhook.statusCode).toBe(200);
+            expect(getStoredDoc("orders", orderId)?.data.refundRequest).toMatchObject({ amount: 5000 });
+            const cancelled = await staffCancel(orderId, "cancel-overpaid");
+            expect(cancelled.json().refundRequest).toMatchObject({ amount: 30000, status: "requested" });
+            expect(getStoredDoc("payments", orderId)?.data.refundRequest).toEqual(cancelled.json().refundRequest);
+        });
+
+        it("does not overwrite a partial refund with a bank reference", async () => {
+            const { orderId, productId } = seedReleaseOrder("partial_reference");
+            const requested = await app.inject({
+                method: "POST", url: `/v1/admin/orders/${orderId}/refund-request`,
+                headers: { authorization: "Bearer admin-token", "idempotency-key": "partial-reference" },
+                payload: { reason: "return", amount: 4000, externalReference: "existing-payment" },
+            });
+            expect(requested.statusCode).toBe(200);
+            const cancelled = await staffCancel(orderId, "cancel-referenced");
+            expect(cancelled.statusCode).toBe(409);
+            expect(getStoredDoc("orders", orderId)?.data).toMatchObject({ status: "confirmed", refundRequest: requested.json() });
+            expect(getStoredDoc("products", productId)?.data.stock).toEqual({ M: 3 });
+        });
+
+        it("keeps an existing full refund reference when cancelling a paid order", async () => {
+            const { orderId } = seedReleaseOrder("referenced");
+            const requested = await app.inject({
+                method: "POST", url: `/v1/admin/orders/${orderId}/refund-request`,
+                headers: { authorization: "Bearer admin-token", "idempotency-key": "reference" },
+                payload: { reason: "cancelled", amount: 25000, externalReference: "bank-reference" },
+            });
+            expect(requested.statusCode).toBe(200);
+            const cancelled = await staffCancel(orderId, "with-reference");
+            expect(cancelled.json().refundRequest).toEqual(requested.json());
+            expect(getStoredDoc("payments", orderId)?.data.refundRequest).toEqual(requested.json());
+        });
+
+        it("handles an explicit paid cancellation when the webhook wins the payment check", async () => {
+            const { orderId, invoiceId } = seedOpenOrder("paid_race");
+            markQPayInvoicePaid(25000);
+            const gate = holdQPayCall("/payment/check");
+            const cancel = staffCancel(orderId, "paid-race", "paid").then((result) => result);
+            await gate.reached;
+            try {
+                const webhook = await app.inject({
+                    method: "POST", url: "/v1/webhooks/qpay", headers: { "x-webhook-secret": "qpay-test-secret" },
+                    payload: { orderId, invoice_id: invoiceId },
+                });
+                expect(webhook.statusCode).toBe(200);
+            } finally {
+                gate.release();
+            }
+            expect((await cancel).json()).toMatchObject({ status: "cancelled", refundRequest: { amount: 25000 } });
+        });
+
         it("keeps stock reserved until staff cancellation closes a failed QPay invoice", async () => {
             const { orderId, productId, invoiceId } = seedOpenOrder("cancel_failed", { paymentStatus: "failed" });
             failedDeleteInvoiceIds.add(invoiceId);
