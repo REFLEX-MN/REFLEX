@@ -104,12 +104,17 @@ const regionalIds = new Map<string, number>([
     ["Багануур", 10001], ["Баян-Адарга", 10002], ["бор-өндөр", 10003], ["Дадал", 10004],
     ["Дэлгэрхаан", 10005], ["Зүүн хараа", 10006], ["Налайх", 10007], ["Норвилон", 10008],
     ["Өмнөдэлгэр", 10009], ["Хөтөл", 10010], ["цэнхэр мандал", 10011], ["Чойр", 10012],
+    ["Замын-Үүд", 10013], ["Говь-Алтай", 10014],
 ]);
 
 function location(district: string, khoroo: string) {
-    if (district === "ОН") {
-        const id = regionalIds.get(khoroo);
-        return id && { id, name: khoroo, duuregId: regional.id };
+    // Boxfox currently lists Говь-Алтай under СХД. Accept only this named exception
+    // and keep the same regional ID if Boxfox moves it to ОН.
+    const isGoviAltai = (district === "СХД" || district === "ОН") && khoroo.toLowerCase() === "говь-алтай";
+    if (district === "ОН" || isGoviAltai) {
+        const name = isGoviAltai ? "Говь-Алтай" : khoroo;
+        const id = regionalIds.get(name);
+        return id && { id, name, duuregId: regional.id };
     }
     const d = districts.find(entry => entry.key === district);
     const number = Number(khoroo);

@@ -6,7 +6,7 @@ const addresses = [
     { id: "bayanzurkh-1", district: "БЗД", khoroo: "1" },
     { id: "bayangol-1", district: "БГД", khoroo: "1" },
     { id: "darhan", district: "ОН", khoroo: "Дархан" },
-    { id: "unknown", district: "СХД", khoroo: "говь-алтай" },
+    { id: "unknown", district: "СХД", khoroo: "unknown" },
 ];
 const input = {
     phone: "99000000", horooId: 42, address: "Test address", remoteId: "ref-1",
@@ -56,6 +56,40 @@ describe("Boxfox 3.0", () => {
             headers: expect.objectContaining({ Authorization: "Bearer test-token" }),
         }));
         expect(geo.horooList.map(h => [h.id, h.duuregId])).toEqual([[8, 3], [42, 4], [1811, 345]]);
+    });
+
+    it("routes both regional destinations by provider ID while preserving numbered khoroos", async () => {
+        login();
+        const rows = [
+            { id: "altai", district: "СХД", khoroo: "говь-алтай" },
+            { id: "city", district: "СХД", khoroo: "1" },
+            { id: "zamiin", district: "ОН", khoroo: "Замын-Үүд" },
+        ];
+        fetchMock.mockResolvedValueOnce(Response.json(rows));
+        const geo = await provider.fetchBoxfoxGeoMetadata();
+        expect(geo.horooList.map(h => [h.id, h.duuregId, h.name])).toEqual([
+            [93, 6, "1-р хороо"], [10013, 345, "Замын-Үүд"], [10014, 345, "Говь-Алтай"],
+        ]);
+        for (const [horooId, areaId] of [[10013, "zamiin"], [10014, "altai"]] as const) {
+            fetchMock.mockResolvedValueOnce(Response.json([...rows].reverse()))
+                .mockResolvedValueOnce(Response.json({ id: "test-order" }));
+            await provider.createBoxfoxOrder({ ...input, horooId });
+            expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body)).areaId).toBe(areaId);
+        }
+    });
+
+    it("refuses ambiguous Говь-Алтай labels across districts before submitting", async () => {
+        login();
+        const rows = [
+            ...addresses,
+            { id: "a", district: "СХД", khoroo: "говь-алтай" },
+            { id: "b", district: "ОН", khoroo: "Говь-Алтай" },
+        ];
+        fetchMock.mockResolvedValueOnce(Response.json(rows));
+        const mark = vi.fn();
+        await expect(provider.createBoxfoxOrder({ ...input, horooId: 10014 }, mark))
+            .rejects.toMatchObject({ code: "boxfox_area_missing" });
+        expect(mark).not.toHaveBeenCalled();
     });
 
     it("quarantines all copies of a duplicated area and keeps other destinations usable", async () => {
