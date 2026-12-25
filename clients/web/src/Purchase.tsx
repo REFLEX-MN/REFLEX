@@ -316,7 +316,7 @@ function PaymentLinks({ order }: { order: Order }) {
 }
 
 export function OrderDetail() {
-  const { api, user, refresh, recoveryKey, canRecover, recover, resumeInvoice } = useStore();
+  const { api, user, refresh, recoveryKey, canRecover, recover, canResumeInvoice, resumeInvoice } = useStore();
   const { id = "" } = useParams();
   const client = useQueryClient();
   const key = ["order", user?.id, id];
@@ -387,8 +387,9 @@ export function OrderDetail() {
         </>}
         {waiting && !o.paymentSession?.invoiceId && !api.demo ? <>
           <p>Нэхэмжлэх үүсээгүй байна.</p>
-          {/\[WEB-[A-F0-9]{20}\]$/.test(o.notes ?? "") &&
-            <button className="primary" disabled={busy} onClick={() => action.mutate("resume")}>Анхны дүн, купоноор үргэлжлүүлэх</button>}
+          {canResumeInvoice(o)
+            ? <button className="primary" disabled={busy} onClick={() => action.mutate("resume")}>Анхны дүн, купоноор үргэлжлүүлэх</button>
+            : <p>Захиалга хийсэн хөтчөөсөө үргэлжлүүлнэ үү. Бүртгэл нь устсан бол захиалгын хугацаа дуусахыг хүлээнэ үү.</p>}
           <button className="secondary" disabled={busy} onClick={() => void query.refetch()}>Шинэчлэх</button>
         </> : waiting && <>
           {expires && <p className="muted">Төлөх хугацаа · {date(expires)}</p>}

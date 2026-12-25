@@ -1,6 +1,6 @@
 import type { Order } from "@reflex/contracts";
 import type { Checkout, StoreApi } from "./types";
-import { attachReceipt, attempts, checkoutBody, checkoutHash, checkoutReference, forgetAttempt, isPaidPurchase, referencedCheckout, retryRecord, trackCheckout, type Basket } from "./basket";
+import { attachReceipt, attempts, checkoutBody, checkoutHash, checkoutReference, forgetAttempt, isPaidPurchase, referencedCheckout, reservationFor, retryRecord, trackCheckout, type Basket } from "./basket";
 import { RequestError } from "./requestError";
 
 type Context = {
@@ -32,13 +32,13 @@ async function findAttempt(api:StoreApi,uid:string,orders:Order[],key:string,has
   }
 }
 
-export function commitAttempt(latest:Basket, snapshot:Basket, key:string, hash:string, original?:Pick<Checkout,"items"|"couponIds">) {
+export function commitAttempt(latest:Basket, snapshot:Basket, key:string, hash:string) {
   if (!latest.preparing || latest.preparing.token !== snapshot.preparing?.token ||
       attempts(latest).map(a => a.token).join() !== attempts(snapshot).map(a => a.token).join() ||
       latest.pending?.some(receipt => !snapshot.pending?.some(old => old.id === receipt.id))) {
     throw Error("Захиалгыг дахин шалгана уу.");
   }
-  return trackCheckout(latest,key,hash,original);
+  return trackCheckout(latest,key,hash);
 }
 
 function readDirect(slot:string) {
@@ -134,12 +134,18 @@ export async function placeCheckout(context:Context,data:Checkout,direct:string|
 
     const body = await bodyFor(key);
     const hash = await checkoutHash(body);
-    const original = {items:body.items,couponIds:body.couponIds};
-    if (snapshot) {
+    // Both paths need a durable retry record before dispatch. Its lifetime
+    // follows the order, independent of cart edits and the initiating tab.
+    const reservation = api.demo ? undefined : {
+      token:key,hash,reference:await checkoutReference(key),
+      original:{items:body.items,couponIds:body.couponIds},
+    };
+    if (snapshot || reservation) {
       await edit(latest => {
-        let next = commitAttempt(latest,snapshot,key,hash,original);
+        let next = snapshot ? commitAttempt(latest,snapshot,key,hash) : latest;
         for (const old of closed) next = forgetAttempt(next,old);
-        return next;
+        if (!reservation || next.reservations?.some(r => r.token === key)) return next;
+        return {...next,reservations:[...(next.reservations ?? []),reservation]};
       });
     }
     if (!active()) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
@@ -147,22 +153,24 @@ export async function placeCheckout(context:Context,data:Checkout,direct:string|
     try {
       authorizeReplacement(api);
       checkPrice();
-      if (slot) sessionStorage.setItem(slot,JSON.stringify({token:key,hash,original}));
+      if (slot) sessionStorage.setItem(slot,JSON.stringify({token:key,hash}));
       const order = await api.checkout(body,key,uid,() => { submitted = true; });
       if (!active() || order.userId !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
-      if (!slot) await edit(latest => attachReceipt(latest,order,key));
+      if (!open(order) || hasOpenInvoice(order)) {
+        await edit(latest => attachReceipt(latest,order,key));
+      }
       return order;
     } catch (error) {
       // Validation can reject a fresh request before an order exists. A
       // rejection on a retry cannot rule out an earlier lost response.
       const rejected = error instanceof RequestError && (
         /^(delivery_address_|coupon_|product_)/.test(error.code) ||
-        ["rate_limited","unauthorized","phone_required","earlier_order_unresolved"].includes(error.code)
+        ["rate_limited","unauthorized","phone_required","earlier_order_unresolved","earlier_order_paid"].includes(error.code)
       );
       if ((key === token && (!submitted || rejected)) ||
-          (error instanceof RequestError && ["checkout_recovery_required","earlier_order_paid"].includes(error.code))) {
+          (error instanceof RequestError && error.code === "checkout_recovery_required")) {
+        await edit(latest => forgetAttempt(latest,key));
         if (slot) sessionStorage.removeItem(slot);
-        else await edit(latest => forgetAttempt(latest,key));
       }
       throw error;
     }
@@ -179,20 +187,7 @@ export async function resumeInvoice(context:Omit<Context,"checkPrice">,id:string
     const order = await api.order(id);
     if (order.id !== id || order.userId !== uid || !active()) throw new RequestError("checkout_mismatch");
     if (order.paymentMethod !== "qpay" || !open(order) || hasOpenInvoice(order)) return order;
-    const matches = async (token:string) => order.notes?.split("\n").at(-1) === await checkoutReference(token);
-    const basket = await edit(current => current);
-    let saved:ReturnType<typeof readDirect>;
-    for (const attempt of attempts(basket)) {
-      if (await matches(attempt.token)) { saved = retryRecord.safeParse(attempt).data; break; }
-    }
-    const fromBasket = !!saved;
-    if (!saved) {
-      for (const slot of Object.keys(sessionStorage)) {
-        if (!slot.startsWith(storageKey + ":direct:v2:")) continue;
-        const direct = readDirect(slot);
-        if (direct && await matches(direct.token)) { saved = direct; break; }
-      }
-    }
+    const saved = reservationFor(await edit(current => current),order);
     if (!saved) throw new RequestError("checkout_mismatch");
     const {token,hash,original} = saved;
     const delivery = await api.originalDelivery(id,uid,token,hash);
@@ -207,7 +202,9 @@ export async function resumeInvoice(context:Omit<Context,"checkPrice">,id:string
     authorizeReplacement(api);
     const result = await api.checkout(body,token,uid);
     if (!active() || result.userId !== uid || result.id !== id) throw new RequestError("checkout_mismatch");
-    if (fromBasket) await edit(latest => attachReceipt(latest,result,token));
+    if (!open(result) || hasOpenInvoice(result)) {
+      await edit(latest => attachReceipt(latest,result,token));
+    }
     return result;
   });
 }

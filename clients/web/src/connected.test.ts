@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connected } from "./connected";
 import { placeCheckout, resumeInvoice } from "./checkout";
-import { checkoutHash, type Basket } from "./basket";
+import { changeCart, checkoutHash, type Basket } from "./basket";
 import type { Checkout } from "./types";
 import type { Order } from "@reflex/contracts";
 
@@ -205,10 +205,12 @@ test("declining invoice replacement or failing to get a token leaves no fresh cl
   auth.currentUser.getIdToken = async () => { throw Error("offline"); };
   await expect(placeCheckout(context,data,false)).rejects.toThrow("offline");
   expect(read().submitting).toBeUndefined();
+  expect(read().reservations).toEqual([]);
   expect(fetch).not.toHaveBeenCalled();
 });
 
-test.each([false,"original-tab"] as const)("resume a reserved coupon without re-quoting, direct entry %s",async direct => {
+test.each(["basket","replaced basket","closed tab"])("resume a reserved coupon without re-quoting after %s",async scenario => {
+  const direct = scenario === "closed tab" && "original-tab";
   const {context,data,read} = interruptedCheckout();
   const {api} = context;
   const storage = {
@@ -227,11 +229,22 @@ test.each([false,"original-tab"] as const)("resume a reserved coupon without re-
     status:"pending",notes:body.notes,deliveryOption:"pickup",createdAt:"2026-01-01T00:00:00Z"} as Order;
   api.order = async () => pending;
   const hash = await checkoutHash(body);
+  if (direct) {
+    vi.stubGlobal("sessionStorage",{});
+  } else if (scenario === "replaced basket") {
+    const items = [{productId:"other",size:"S",quantity:1}];
+    await context.edit(basket => changeCart(basket,items));
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    await expect(placeCheckout(context,{...data,items},false)).rejects.toMatchObject({code:"checkout_declined"});
+    expect(read().cart).toEqual(items);
+    expect(read().reservations?.map(r => r.token)).toEqual([key]);
+  }
   api.originalDelivery = vi.fn(async () => ({deliveryAddress:null,notes:body.notes}));
   vi.mocked(api.originalDelivery).mockResolvedValueOnce({deliveryAddress:null,notes:"changed"});
   await expect(resumeInvoice(context,pending.id)).rejects.toMatchObject({code:"checkout_mismatch"});
   expect(checkout).toHaveBeenCalledTimes(1);
-  const resumed = {...pending,paymentStatus:"awaiting_payment" as const};
+  const resumed = {...pending,paymentStatus:"awaiting_payment" as const,
+    paymentSession:{provider:"qpay",invoiceId:"invoice",status:"awaiting_payment",deepLinks:[],updatedAt:pending.createdAt} as Order["paymentSession"]};
   checkout.mockResolvedValueOnce(resumed);
   await expect(resumeInvoice(context,pending.id)).resolves.toEqual(resumed);
   expect(api.originalDelivery).toHaveBeenCalledWith(pending.id,"owner",key,hash);
@@ -240,5 +253,6 @@ test.each([false,"original-tab"] as const)("resume a reserved coupon without re-
   expect(checkout.mock.calls[1].slice(0,3)).toEqual([body,key,"owner"]);
   expect(body.couponIds).toEqual(["held"]);
   expect(JSON.stringify([storage,read()])).not.toContain("private-buyer-note");
-  expect(read().pending?.[0]?.id).toBe(direct ? undefined : pending.id);
+  expect(read().reservations).toEqual([]);
+  expect(read().pending?.[0]?.id).toBe(scenario === "basket" ? pending.id : undefined);
 });

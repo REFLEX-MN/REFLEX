@@ -8,13 +8,15 @@ const tracking = z.object({token:z.string(),items:CheckoutItemRequestSchema.arra
 // Basket edits shrink the cleanup quantities. Keep the original lines and
 // coupon IDs separately for resuming an order without a new quote.
 const originalLines = QPayCheckoutRequestSchema.pick({items:true,couponIds:true});
-export const retryRecord = z.object({token:z.string(),hash:z.string(),original:originalLines});
-const attempt = tracking.extend({hash:z.string().optional(),original:originalLines.optional()});
+export const retryRecord = z.object({token:z.string(),hash:z.string()});
+const reservation = retryRecord.extend({reference:z.string(),original:originalLines});
+const attempt = tracking.extend({hash:z.string().optional()});
 const saved = z.object({
   cart: CheckoutItemRequestSchema.array(), favorites: z.string().array(),
   preparing: tracking.optional(),
   submitting: attempt.optional(),
   interrupted: attempt.array().optional(),
+  reservations: reservation.array().optional(),
   // Older storefront builds stored a single receipt.
   pending: z.union([receipt.array(),receipt.transform(value => [value])]).optional(),
 });
@@ -25,8 +27,14 @@ export function attempts(basket:Basket) {
   return basket.submitting ? [basket.submitting,...earlier] : earlier;
 }
 
+export function reservationFor(basket:Basket, order:Order) {
+  const reference = order.notes?.split("\n").at(-1);
+  return basket.reservations?.find(entry => entry.reference === reference);
+}
+
 export function forgetAttempt(basket:Basket, token:string):Basket {
   return {...basket,
+    reservations:basket.reservations?.filter(entry => entry.token !== token),
     submitting:basket.submitting?.token === token ? undefined : basket.submitting,
     interrupted:basket.interrupted?.filter(entry => entry.token !== token),
   };
@@ -50,12 +58,12 @@ export function changeCart(basket:Basket, cart:Line[]): Basket {
 }
 
 // Preserve edits to the previous attempt until we know whether this is a replay.
-export function trackCheckout(basket:Basket, key:string, hash?:string, original?:z.infer<typeof originalLines>): Basket {
+export function trackCheckout(basket:Basket, key:string, hash?:string): Basket {
   if (!basket.preparing) throw Error("Захиалгыг дахин шалгана уу.");
   // A lost response can precede the order becoming visible. Keep each
   // unresolved claim until it is reconciled or its original units are gone.
   const prior = attempts(basket);
-  const submitting = prior.find(a => a.token === key) ?? {token:key,items:basket.preparing.items,hash,original};
+  const submitting = prior.find(a => a.token === key) ?? {token:key,items:basket.preparing.items,hash};
   const interrupted = prior.filter(a => a.token !== key && a.hash && a.items.length);
   return {...basket,preparing:undefined,submitting,interrupted};
 }
