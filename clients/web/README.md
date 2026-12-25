@@ -13,6 +13,17 @@ The demo uses eight sample products. Try a category or search for `Shell`, choos
 
 Demo data stays in browser storage. Anyone with access to that browser and the sample number can open a demo account. Use fictional information only. Clear site data to reset. Demo sign-in sends no SMS and checkout never calls a payment provider or courier.
 
+## Admin web
+
+Open `/admin` on the same web host. Existing staff and admin profiles also have a **Удирдлага** link in **Профайл**. Sign in with a permitted phone number. The app uses Firebase Auth, the allowlist bootstrap when the role claim is missing, and the backend admin session. Connected admin sign-in is held in memory separately from the storefront. Reloading or leaving the console requires another sign-in. The console locks after 15 minutes of inactivity.
+
+- Orders open first. Search the latest 200 orders by number, phone or product. Use the refund filter to review paid cancellations. The next action depends on payment, pickup and preorder status. Only confirm **УБ-д хүлээж авсан** after the goods physically arrive. Cancelling a paid order does not settle its refund.
+- Staff and admins can manage products, stock by size, categories and campaign banners. The first active banner in sort order linked to a product or category appears on the website. File selection uploads the image immediately in connected mode.
+- Admins and staff granted sales access can record manual sales and see the latest 200. Only admins can void sales and open the dashboard. Its totals cover paid app and web orders. An unresolved sale stays in this tab’s session storage under the store and staff ID, including the note. Keep personal data out of notes. Use the retry action in the same tab before entering another sale.
+- Deploy the matching API before enabling connected mode so the server checks order and catalog versions. Configure any additional exact browser origins in `ADMIN_WEB_ORIGINS` and Firebase Auth. Connected mode writes to the configured store. The host must serve the SPA for `/admin/*` and the API must accept authorized GET, POST, PUT and PATCH requests with the idempotency and App Check headers.
+
+For a local walkthrough, run `VITE_STORE_MODE=demo npm run web` at the repository root and open `/admin`. Use `00000001` for admin or `00000002` for staff and enter `123456`. Other demo numbers have no admin access. Demo admin data is isolated by account in local storage, separate from the demo storefront. Use image links in demo mode. No real orders, stock, SMS or uploads are involved.
+
 ## Phone layout
 
 At 600 CSS pixels and below the storefront uses the app’s five tabs. Category tabs filter Home in place. The first ten category photos open the corresponding Shop collections. The Shop search icon opens the full catalog, while the Search tab starts with recent searches and featured products. Search history stays in this browser and is scoped to the store and viewer.

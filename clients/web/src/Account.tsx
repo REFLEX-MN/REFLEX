@@ -8,7 +8,10 @@ import { useStore } from "./store";
 import "./account.css";
 
 export function LoginForm() {
-  const { api } = useStore();
+  return <PhoneLogin api={useStore().api}/>;
+}
+
+export function PhoneLogin({api}: {api:import("./types").StoreApi}) {
   const captcha = useRef<HTMLDivElement>(null);
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
@@ -256,6 +259,7 @@ function MobileProfile({exit, pending, failed}: {exit:()=>void; pending:boolean;
   return <section className="phone-profile">
     <h1>{user?.fullName || phone || "Профайл"}</h1>
     {!user && <button className="primary" onClick={login}>Нэвтрэх</button>}
+    {user && user.role !== "customer" && <Link to="/admin">Удирдлага <ChevronRight/></Link>}
     <Link to="/orders">Захиалгууд <ChevronRight/></Link>
     <Link to="/favorites">Хадгалсан <ChevronRight/></Link>
     <Link to="/coupons">Купон <ChevronRight/></Link>
@@ -289,6 +293,7 @@ export function Account() {
     <div className="customer-layout">
       <nav aria-label="Профайлын цэс">
         <Link to="/account" aria-current={!tab && "page"}>Хувийн мэдээлэл</Link>
+        {user.role !== "customer" && <Link to="/admin">Удирдлага <ArrowUpRight size={16}/></Link>}
         <Link to="/orders">Захиалгууд <ArrowUpRight size={16} /></Link>
         <Link to="/favorites">Хадгалсан <ArrowUpRight size={16} /></Link>
         <Link to="/coupons">Купон <ArrowUpRight size={16} /></Link>

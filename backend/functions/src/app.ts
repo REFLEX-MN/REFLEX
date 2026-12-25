@@ -50,8 +50,17 @@ export async function buildApp(options: { skipBootstrapping?: boolean } = {}) {
 
     // The API is consumed by the native apps (no CORS) and our own web origins.
     // Mobile clients are unaffected; this only restricts browsers.
+    const project = process.env.GCLOUD_PROJECT || process.env.GCP_PROJECT;
+    const adminOrigins = new Set([
+        "https://reflexshop.mn",
+        "https://www.reflexshop.mn",
+        ...(project ? ["https://" + project + ".web.app", "https://" + project + ".firebaseapp.com"] : []),
+        ...(process.env.ADMIN_WEB_ORIGINS || "").split(",").map(origin => origin.trim()).filter(Boolean),
+    ]);
     await app.register(cors, {
+        methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
         origin: [
+            ...adminOrigins,
             "https://reflex.example",
             "https://www.reflex.example",
             "https://shop.example.invalid",
@@ -83,7 +92,16 @@ export async function buildApp(options: { skipBootstrapping?: boolean } = {}) {
         transform: jsonSchemaTransform,
     });
 
-    app.addHook("onRequest", async (request) => {
+    app.addHook("onRequest", async (request, reply) => {
+        // The Functions wrapper handles preflights globally. Restrict actual
+        // browser requests here as well, while retaining native app access.
+        if (request.url.startsWith("/v1/admin/")) {
+            reply.header("Cache-Control", "private, no-store");
+            const origin = request.headers.origin;
+            if (origin !== undefined && !adminOrigins.has(origin)) {
+                throw new HttpError(403, "forbidden", "Admin web origin is not configured");
+            }
+        }
         await verifyCustomerAppCheck(request);
         request.viewer = await authenticateOptional(request);
         if (routeRequiresViewer(request.url, request.method) && !request.viewer) {

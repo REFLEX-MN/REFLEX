@@ -8,7 +8,7 @@ export function Modal({ title, children, close }: {title: string; children: Reac
     dialog.showModal();
     return () => dialog.close();
   }, []);
-  return <dialog ref={ref} aria-label={title} onCancel={close} onClick={e => {
+  return <dialog ref={ref} aria-label={title} onCancel={event => { event.preventDefault(); close(); }} onClick={e => {
     if (e.target === e.currentTarget) close();
   }}>
     <div className="modal">

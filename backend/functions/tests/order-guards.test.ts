@@ -662,6 +662,50 @@ describe("order and bootstrap guards", () => {
         expect(getStoredDoc("orders", order.orderId)?.data.status).toBe(overrides.status);
     });
 
+    it("requires the web preorder receipt step before shipment", async () => {
+        const order = seedReleaseOrder("preorder_web");
+        const items = getStoredDoc("orders", order.orderId)!.data.items as StoredDoc[];
+        setStoredDoc("orders", order.orderId, { items: [{ ...items[0], preorder: true }] }, { merge: true });
+        const step = (from: string, status: string) => app.inject({
+            method: "PATCH", url: `/v1/admin/orders/${order.orderId}/status`,
+            headers: { authorization: "Bearer admin-token", "idempotency-key": from + "-" + status },
+            payload: { status, expected: { status: from, paymentStatus: "paid" } },
+        });
+        expect((await step("confirmed", "shipped")).json().code).toBe("ub_arrival_required");
+        expect((await step("confirmed", "processing")).statusCode).toBe(200);
+        expect((await step("processing", "shipped")).statusCode).toBe(200);
+    });
+
+    it("rejects cancelling an order paid since the staff member viewed it", async () => {
+        const order = seedReleaseOrder("already_paid");
+        const response = await app.inject({
+            method: "PATCH", url: `/v1/admin/orders/${order.orderId}/status`,
+            headers: { authorization: "Bearer admin-token", "idempotency-key": "old-cancel" },
+            payload: { status: "cancelled", expected: { status: "confirmed", paymentStatus: "pending" } },
+        });
+        expect(response.statusCode).toBe(409);
+        expect(response.json().code).toBe("order_changed");
+        expect(getStoredDoc("orders", order.orderId)?.data.status).toBe("confirmed");
+        expect(getStoredDoc("products", order.productId)?.data.stock).toEqual({ M: 3 });
+    });
+
+    it("rechecks a web fulfillment step when a concurrent update is nonterminal", async () => {
+        const order = seedReleaseOrder("staff_race");
+        const { waitUntilBlocked } = holdTransactionCommits();
+        const pending = app.inject({
+            method: "PATCH", url: `/v1/admin/orders/${order.orderId}/status`,
+            headers: { authorization: "Bearer admin-token", "idempotency-key": "stale-processing" },
+            payload: { status: "processing", expected: { status: "confirmed", paymentStatus: "paid" } },
+        });
+        await waitUntilBlocked;
+        setStoredDoc("orders", order.orderId, { status: "shipped" }, { merge: true });
+        await releaseTransactionCommits();
+        const response = await pending;
+        expect(response.statusCode).toBe(409);
+        expect(response.json().code).toBe("order_changed");
+        expect(getStoredDoc("orders", order.orderId)?.data.status).toBe("shipped");
+    });
+
     it("does not reopen a concurrent refund through an explicit paid admin mutation", async () => {
         const order = seedReleaseOrder("concurrent_refund");
         const { waitUntilBlocked } = holdTransactionCommits();

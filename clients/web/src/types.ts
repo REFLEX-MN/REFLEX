@@ -17,6 +17,8 @@ export type CatalogProduct = Product & {
 export type Catalog = { products: CatalogProduct[]; categories: Category[]; campaigns: Campaign[] };
 export interface StoreApi {
   demo: boolean;
+  staffClient?: () => StoreApi;
+  admin: (uid:string) => Promise<import("./admin/api").AdminApi>;
   watchUser: (fn: (uid: string | null) => void) => () => void;
   sendCode: (phone: string, element: HTMLElement, signal?: AbortSignal) => Promise<(code: string) => Promise<void>>;
   signOut: () => Promise<void>;

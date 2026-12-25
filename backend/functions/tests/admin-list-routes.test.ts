@@ -1627,6 +1627,38 @@ describe("admin list routes", () => {
         expect(docs.get("products/product_new")?.name).toBe("Renamed");
     });
 
+    it("rejects stale catalog edits and never stores the editor's version", async () => {
+        const original = clone(docs.get("products/product_new")!);
+        const save = (key: string) => app.inject({
+            method: "PUT", url: "/v1/admin/products/product_new",
+            headers: { authorization: "Bearer staff-token", "idempotency-key": key },
+            payload: { ...original, name: "Renamed", expectedUpdatedAt: original.updatedAt },
+        });
+        expect((await save("save")).statusCode).toBe(200);
+        expect(docs.get("products/product_new")).not.toHaveProperty("expectedUpdatedAt");
+        mergeStoredDoc("products", "product_new", { status: "archived", updatedAt: "2026-01-01T00:00:00.000Z" });
+        const stale = await save("reopen");
+        expect(stale.statusCode).toBe(409);
+        expect(stale.json().code).toBe("editor_stale");
+        expect(docs.get("products/product_new")?.status).toBe("archived");
+    });
+
+    it("does not apply a stock delta twice if post-commit work fails", async () => {
+        const original = clone(docs.get("products/product_new")!);
+        const request = () => app.inject({
+            method: "PUT", url: "/v1/admin/products/product_new",
+            headers: { authorization: "Bearer staff-token", "idempotency-key": "restock-retry" },
+            payload: { ...original, stock: { L: 6 }, expectedStock: { L: 3 } },
+        });
+        expect((await request()).statusCode).toBe(200);
+        const record = Array.from(docs.entries()).find(([key]) => key.startsWith("opsState/idempotency_"))!;
+        // Simulate the failed side effect leaving the claim retryable, then an intervening sale.
+        setStoredDoc("opsState", record[0].split("/")[1], { ...record[1], status: "failed" });
+        mergeStoredDoc("products", "product_new", { stock: { L: 5 } });
+        expect((await request()).statusCode).toBe(200);
+        expect(docs.get("products/product_new")?.stock).toEqual({ L: 5 });
+    });
+
     it("does not recreate a deleted product from a stale editor", async () => {
         const original = clone(docs.get("products/product_new")!);
         docs.delete("products/product_new");
