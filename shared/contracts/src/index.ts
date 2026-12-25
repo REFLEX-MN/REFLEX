@@ -1,4 +1,5 @@
 import { z } from "zod";
+export { searchCatalog } from "./productSearch";
 
 export const TimestampSchema = z.string().datetime();
 export const NullableTimestampSchema = TimestampSchema.nullable();

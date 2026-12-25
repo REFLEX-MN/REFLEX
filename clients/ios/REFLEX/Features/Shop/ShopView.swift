@@ -344,11 +344,7 @@ struct ShopCatalogView: View {
             }
         }
 
-        if !searchText.isEmpty {
-            result = result.filter { product in
-                product.name.localizedCaseInsensitiveContains(searchText)
-            }
-        }
+        result = result.searchCatalog(searchText, categories: categories)
 
         if includeSizeFilter, !selectedSizes.isEmpty {
             result = result.filter { product in
@@ -558,7 +554,8 @@ struct ShopCatalogView: View {
                     minPrice: $minPrice,
                     maxPrice: $maxPrice,
                     priceFilterActive: $priceFilterActive,
-                    availableSizes: availableFilterSizes
+                    availableSizes: availableFilterSizes,
+                    searching: !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)

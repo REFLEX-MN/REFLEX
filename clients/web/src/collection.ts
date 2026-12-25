@@ -1,18 +1,18 @@
+import { searchCatalog } from "@reflex/contracts";
 import type { Catalog } from "./types";
 import { price, stock, preorder } from "./pricing";
 
 export function collection({products, categories}: Catalog, params: URLSearchParams) {
   const category = params.get("category");
-  const query = params.get("q")?.trim().toLocaleLowerCase("mn") ?? "";
-  const terms = query.split(/\s+/);
-  const names = new Map(categories.map(c => [c.id,c.name]));
-  const scope = products.filter(p => {
+  const query = params.get("q") ?? "";
+  const candidates = products.filter(p => {
     if (category === "sale" && price(p) >= p.price) return false;
     if (category === "new" && !p.isNewArrival) return false;
     if (category && !["sale","new"].includes(category) && p.categoryId !== category) return false;
-    const text = [p.name, p.brand, ...p.colors, names.get(p.categoryId ?? ""), p.description].join(" ").toLocaleLowerCase("mn");
-    return terms.every(term => text.includes(term));
+    return true;
   });
+  candidates.sort((a,b) => b.createdAt.localeCompare(a.createdAt));
+  const scope = searchCatalog(candidates, query, categories);
   const sizes = [...new Set(scope.flatMap(p => p.sizes))];
   const ceiling = Math.max(1, ...scope.map(p => price(p)));
   const min = Math.max(0, Number(params.get("min")) || 0);
@@ -29,7 +29,7 @@ export function collection({products, categories}: Catalog, params: URLSearchPar
     case "asc": matches.sort((a,b) => price(a)-price(b)); break;
     case "desc": matches.sort((a,b) => price(b)-price(a)); break;
     case "discount": matches.sort((a,b) => price(a)/a.price-price(b)/b.price); break;
-    default: matches.sort((a,b) => b.createdAt.localeCompare(a.createdAt));
+    case "newest": matches.sort((a,b) => b.createdAt.localeCompare(a.createdAt));
   }
   return {matches, sizes, ceiling, min, max, selected, hasPreorders: scope.some(preorder)};
 }

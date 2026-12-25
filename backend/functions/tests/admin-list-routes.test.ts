@@ -1307,6 +1307,29 @@ describe("admin list routes", () => {
         }
     });
 
+    it("rejects excessively long search input before reading products", async () => {
+        const response = await app.inject({ method: "GET", url: "/v1/search?q=" + "a".repeat(201) });
+        expect(response.statusCode).toBe(400);
+        expect(queryReads.some(read => read.collection === "products")).toBe(false);
+    });
+
+    it("searches active products across English and Mongolian, with names before descriptions", async () => {
+        mergeStoredDoc("products", "product_new", { name: "Урт платье", colors: ["Хар"], description: "#ZARA" });
+        mergeStoredDoc("products", "product_legacy", { name: "Jumpsuit", description: "Dress" });
+        mergeStoredDoc("products", "product_archived", { name: "Black Dress" });
+        const search = async (query: string) => {
+            const response = await app.inject({ method: "GET", url: "/v1/search?q=" + encodeURIComponent(query) });
+            expect(response.statusCode).toBe(200);
+            return response.json().map((product: { name: string }) => product.name);
+        };
+        expect(await search("комбинзон")).toEqual(["Jumpsuit"]);
+        expect(await search("kombinozn")).toEqual(["Jumpsuit"]);
+        expect(await search("har palja")).toEqual(["Урт платье"]);
+        expect(await search("dress")).toEqual(["Урт платье", "Jumpsuit"]);
+        expect(await search("black ZARA даашинз")).toEqual(["Урт платье"]);
+        expect(await search("red dress")).toEqual([]);
+    });
+
     it("searches the full public catalog instead of only the first page of products", async () => {
         for (let index = 0; index < 120; index += 1) {
             setStoredDoc("products", `product_search_filler_${index}`, {

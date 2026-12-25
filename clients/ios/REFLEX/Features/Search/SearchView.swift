@@ -15,16 +15,6 @@ struct SearchView: View {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Name or description match, so brand tags inside descriptions
-    /// (#H&M, #Zara...) are searchable too.
-    private var results: [Product] {
-        guard !trimmedQuery.isEmpty else { return [] }
-        return catalog.products.filter { product in
-            product.name.localizedCaseInsensitiveContains(trimmedQuery)
-                || product.description.localizedCaseInsensitiveContains(trimmedQuery)
-        }
-    }
-
     /// Featured products; falls back to the head of the catalog so the
     /// section is never empty.
     private var popularProducts: [Product] {
@@ -34,6 +24,7 @@ struct SearchView: View {
     }
 
     var body: some View {
+        let results = trimmedQuery.isEmpty ? [] : catalog.products.searchCatalog(trimmedQuery, categories: catalog.categories)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {

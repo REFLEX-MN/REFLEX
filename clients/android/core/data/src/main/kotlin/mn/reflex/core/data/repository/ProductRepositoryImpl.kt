@@ -16,6 +16,7 @@ import mn.reflex.core.domain.model.Category
 import mn.reflex.core.domain.model.HomeCatalog
 import mn.reflex.core.domain.model.HomeSettings
 import mn.reflex.core.domain.model.Product
+import mn.reflex.core.domain.model.searchCatalog
 import mn.reflex.core.domain.repository.ProductLoadState
 import mn.reflex.core.domain.repository.ProductRepository
 import mn.reflex.core.network.algolia.AlgoliaDataSource
@@ -257,12 +258,8 @@ class ProductRepositoryImpl @Inject constructor(
 
     private fun now(): Long = System.currentTimeMillis()
 
-    private fun fallbackSearch(query: String): List<Product> {
-        return products.value.filter {
-            it.name.contains(query, ignoreCase = true) ||
-                it.description.contains(query, ignoreCase = true)
-        }
-    }
+    private fun fallbackSearch(query: String): List<Product> =
+        products.value.searchCatalog(query, categories.value)
 
     // Offline fallback for the similar-products endpoint: same category or
     // shared name words, over whatever catalog is already loaded.
