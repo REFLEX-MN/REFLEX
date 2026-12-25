@@ -22,25 +22,39 @@ const tabs = [
   ["/", "Нүүр"], ["/shop", "Дэлгүүр"], ["/search", "Хайх"], ["/cart", "Сагс"], ["/account", "Профайл"],
 ] as const;
 
+// Product pages and the tab bar must return to the same cart, including pickup.
+export function useTabPath() {
+  const {pathname, search} = useLocation();
+  const locations = useRef(new Map<string, string>());
+  useLayoutEffect(() => {
+    if (tabs.some(([path]) => path === pathname)) locations.current.set(pathname, search);
+  }, [pathname, search]);
+  return (path:string) => {
+    if (path !== pathname) return path + (locations.current.get(path) ?? "");
+    const keepSearch = path === "/search" || path === "/cart" ||
+      (path === "/shop" && new URLSearchParams(search).has("all"));
+    return keepSearch ? path + search : path;
+  };
+}
+
 export function MobileTabs() {
-  const {user, api, cart} = useStore();
+  const {user, api, cart, tabPath} = useStore();
   const {pathname, search} = useLocation();
   const inbox = useQuery({queryKey:["notifications",user?.id], queryFn:api.notifications, enabled:!!user});
   const unread = inbox.data?.some(item => item.type === "order_update" && !item.isRead);
   const count = cart.reduce((n,line) => n + line.quantity,0);
-  // Keep each tab's filters and scroll position when visiting another tab or a product.
-  const locations = useRef(new Map<string, string>());
-  const offsets = useRef(new Map<string, number>());
+  const offsets = useRef(new Map<string, {search:string; y:number}>());
   useLayoutEffect(() => {
     const previous = history.scrollRestoration;
     history.scrollRestoration = "manual";
     return () => { history.scrollRestoration = previous; };
   }, []);
   useLayoutEffect(() => {
-    if (locations.current.get(pathname) !== search) offsets.current.delete(pathname);
-    locations.current.set(pathname, search);
-    window.scrollTo(0, offsets.current.get(pathname) ?? 0);
-    const remember = () => offsets.current.set(pathname, window.scrollY);
+    const previous = offsets.current.get(pathname);
+    const y = previous?.search === search ? previous.y : 0;
+    offsets.current.set(pathname, {search, y});
+    window.scrollTo(0, y);
+    const remember = () => offsets.current.set(pathname, {search, y:window.scrollY});
     window.addEventListener("scroll", remember);
     return () => window.removeEventListener("scroll", remember);
   }, [pathname,search]);
@@ -48,7 +62,7 @@ export function MobileTabs() {
   if (pathname.startsWith("/product/") || pathname === "/checkout") return null;
   const active = tabs.some(([path]) => path === pathname) ? pathname : "/account";
   return <nav className="phone-tabs" aria-label="Үндсэн цэс">
-    {tabs.map(([path,label]) => <Link key={path} to={path + (path === pathname ? "" : locations.current.get(path) ?? "")}
+    {tabs.map(([path,label]) => <Link key={path} to={tabPath(path)}
       aria-current={active === path ? "page" : undefined}
       onClick={() => { if (path === pathname) window.scrollTo(0,0); }}
       aria-label={path === "/cart" ? label + " (" + count + ")" : label}>

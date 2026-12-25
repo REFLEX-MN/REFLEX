@@ -69,8 +69,8 @@ main { min-height:60vh }
 .filters legend { padding:18px 0 12px; font-weight:bold; border-top:1px solid #333; width:100% }
 .filters label { font-size:14px; gap:10px; padding:7px 0; cursor:pointer }
 .filters input[type=checkbox] { width:16px; height:16px; margin:0 }
-.size-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(36px,1fr)); gap:4px }
-.size-list button { border:1px solid #484848; padding:10px 0; font-size:13px; overflow-wrap:anywhere }
+.size-list { display:flex; flex-wrap:wrap; gap:4px }
+.size-list button { flex:1 0 auto; min-width:36px; max-width:100%; border:1px solid #484848; padding:10px 5px; font-size:13px; overflow-wrap:anywhere }
 .size-list button[aria-pressed=true] { background:white; color:black }
 .price-range { display:grid; align-items:center; height:30px; position:relative }
 .price-range:before { content:''; height:2px; background:#aaa; grid-area:1/1 }
