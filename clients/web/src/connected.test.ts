@@ -325,3 +325,16 @@ test.each(["current","legacy"])("a missing %s basket order times out only after 
     expect(read().reservations?.map(r => r.token)).toEqual([checkout.mock.calls[2][1]]);
   } finally { clock.mockRestore(); }
 });
+
+test("changing an unseen Buy Now request directs the shopper back to the product",async () => {
+  const {context,data} = interruptedCheckout();
+  const storage = new Map<string,string>();
+  vi.stubGlobal("sessionStorage",{getItem:storage.get.bind(storage),setItem:storage.set.bind(storage)});
+  const fetch = vi.fn(async () => { throw Error("Lost response"); });
+  vi.stubGlobal("fetch",fetch);
+  await expect(placeCheckout(context,data,"page")).rejects.toThrow("Lost response");
+  await expect(placeCheckout(context,{...data,notes:"changed"},"page")).rejects.toMatchObject({
+    code:"direct_order_unresolved",message:expect.stringContaining("барааны хуудаснаас"),
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+});

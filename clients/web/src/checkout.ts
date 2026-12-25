@@ -102,7 +102,7 @@ export async function placeCheckout(context:Context,data:Checkout,direct:string|
       if (prior && !open(prior)) sessionStorage.removeItem(slot);
       else {
         if (await checkoutHash(await bodyFor(saved.token)) !== saved.hash) {
-          throw new RequestError("basket_order_unresolved",prior?.id);
+          throw new RequestError(prior ? "earlier_order_reserved" : "direct_order_unresolved",prior?.id);
         }
         key = saved.token;
         retryOrder = prior?.id;
