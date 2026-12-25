@@ -96,7 +96,7 @@ function Reviews({ productId }: { productId: string }) {
 type Options = { product: Product; onClose?: () => void };
 
 function ProductPanel({ product, onClose }: Options) {
-  const { favorites, toggle, add, user, phone } = useStore();
+  const { favorites, toggle, add, user, phone, tabPath } = useStore();
   const sheet = phone && !!onClose;
   const navigate = useNavigate();
   const choices = useRef<HTMLDivElement>(null);
@@ -200,7 +200,7 @@ function ProductPanel({ product, onClose }: Options) {
         <button disabled={adding || (!!eta && !accepted)} onClick={() => purchase("cart")}>Сагсанд нэмэх</button>
       </div> : <button className="primary" disabled={adding || !size || (!!eta && !accepted)}
         onClick={() => purchase("cart")}>{sheet ? "Сагслах" : "Сагсанд нэмэх"}</button>}
-      {added && <Link to="/cart">Сагс харах →</Link>}
+      {added && <Link to={tabPath("/cart")}>Сагс харах →</Link>}
       {sheet ? null : onClose ? <Link to={"/product/" + encodeURIComponent(product.id)} onClick={onClose}>Дэлгэрэнгүй →</Link> : <>
         {product.description && <details open><summary>Дэлгэрэнгүй</summary><p>{product.description}</p></details>}
         <Reviews key={user?.id} productId={product.id} />

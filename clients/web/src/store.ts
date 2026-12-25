@@ -6,6 +6,7 @@ export interface Store extends Catalog {
   api: StoreApi;
   phone: boolean;
   searchKey: string;
+  tabPath: (path:string) => string;
   user: UserProfile | null;
   coupons: Coupon[];
   cart: Line[];

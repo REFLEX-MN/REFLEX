@@ -20,7 +20,7 @@ export function Countdown({end}: {end:number}) {
 }
 
 export function Offer({coupon}: {coupon:Coupon}) {
-  const {api, user, refresh, loginForCoupon, notify} = useStore();
+  const {api, user, refresh, loginForCoupon, notify, tabPath} = useStore();
   const claim = useMutation({
     mutationFn: () => api.claim(coupon.id),
     onSuccess: async () => { await refresh(); notify("Купон авлаа"); },
@@ -29,7 +29,7 @@ export function Offer({coupon}: {coupon:Coupon}) {
   return <div className="offer">
     <b>{coupon.type === "free_delivery" ? "Үнэгүй хүргэлт" : money(coupon.amount)}</b>
     <span>{money(coupon.minSubtotal)}-с дээш захиалгад</span>
-    {coupon.claimStatus === "claimed" ? <Link to="/cart">Авсан <ArrowRight/></Link>
+    {coupon.claimStatus === "claimed" ? <Link to={tabPath("/cart")}>Авсан <ArrowRight/></Link>
       : <button onClick={() => user ? claim.mutate() : loginForCoupon(coupon.id)} disabled={coupon.soldOut || claim.isPending || coupon.claimStatus === "used"}>
         {coupon.claimStatus === "used" ? "Ашигласан" : coupon.soldOut ? "Дууссан" : "Купон авах"} <ArrowRight/>
       </button>}

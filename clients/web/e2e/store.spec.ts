@@ -155,6 +155,10 @@ test("phone search history, size availability and pickup survive the guest sign-
   await field.fill("shell");
   await expect(page.getByRole("article")).toHaveCount(1);
   await field.press("Enter");
+  await page.getByLabel("Эрэмбэлэх").selectOption("asc");
+  await page.getByRole("link",{name:"Хайх",exact:true}).click();
+  await expect(field).toHaveValue("shell");
+  await expect(page.getByLabel("Эрэмбэлэх")).toHaveValue("asc");
   await page.getByRole("button",{name:"Арилгах"}).click();
   await page.reload();
   await page.getByRole("button",{name:"shell",exact:true}).click();
@@ -174,6 +178,32 @@ test("phone search history, size availability and pickup survive the guest sign-
   await page.goto("/search");
   await expect(page.getByText("ЭРЭЛТТЭЙ")).toBeVisible();
   await expect(page.getByText("СҮҮЛД ХАЙСАН")).toHaveCount(0);
+});
+
+test("pickup survives a cart reselect and adding another item from the product page", async ({page}) => {
+  await page.setViewportSize({width:320,height:640});
+  await page.goto("/product/18");
+  const add = page.getByText("Сагсанд нэмэх");
+  const viewCart = page.getByRole("link",{name:"Сагс харах →"});
+  const delivery = page.getByLabel("Хүлээн авах");
+  const total = page.getByText("Нийт").locator("..");
+  await add.click();
+  await viewCart.click();
+  await delivery.selectOption("pickup");
+  await page.getByRole("link",{name:"Сагс (1)"}).click();
+  await expect(delivery).toHaveValue("pickup");
+  await expect(total).toContainText("36,000₮");
+  await page.getByRole("link",{name:"Ноосон малгай"}).click();
+  await add.click();
+  await viewCart.click();
+  await expect(delivery).toHaveValue("pickup");
+  await expect(total).toContainText("72,000₮");
+  await expect(page.getByRole("link",{name:"Худалдан авах"})).toHaveAttribute("href","/checkout?delivery=pickup");
+  await delivery.selectOption("delivery");
+  await page.getByRole("link",{name:"Хайх",exact:true}).click();
+  await page.getByRole("link",{name:"Сагс (2)"}).click();
+  await expect(delivery).toHaveValue("delivery");
+  await expect(total).toContainText("78,000₮");
 });
 
 test("phone pickup buys only the selected variant and leaves the existing basket intact",async ({page}) => {

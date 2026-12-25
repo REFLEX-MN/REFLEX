@@ -13,11 +13,11 @@ import { Coupons, Favorites, Home, Shop } from "./Catalog";
 import { ProductDetail } from "./ProductDetail";
 import { placeCheckout, resumeInvoice } from "./checkout";
 import { attachReceipt, attempts, cartLimit, changeCart, editBasket, importGuest, isPaidPurchase, matchesAttempt, mergeLines, readBasket, reservationFor, sameVariant, settleBasket } from "./basket";
-import { MobileHome, MobileShop, MobileSearch, MobileTabs, MobileHeader, usePhone } from "./Mobile";
+import { MobileHome, MobileShop, MobileSearch, MobileTabs, MobileHeader, usePhone, useTabPath } from "./Mobile";
 import { stock } from "./pricing";
 
 function Header() {
-  const {api, categories, cart} = useStore();
+  const {api, categories, cart, tabPath} = useStore();
   const [params] = useSearchParams();
   const {pathname} = useLocation();
   const navigate = useNavigate();
@@ -41,7 +41,7 @@ function Header() {
         {api.demo && <small>Демо</small>}
         <Link to="/favorites" aria-label="Хадгалсан"><Heart/></Link>
         <Link to="/account" aria-label="Профайл"><UserRound/></Link>
-        <Link to="/cart" aria-label={"Сагс ("+count+")"}><ShoppingBag/> {count || ""}</Link>
+        <Link to={tabPath("/cart")} aria-label={"Сагс ("+count+")"}><ShoppingBag/> {count || ""}</Link>
       </div>
     </div>
     <nav aria-label="Ангилал" className="tabs">
@@ -68,6 +68,7 @@ type SessionProps = {
 
 function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionProps) {
   const phone = usePhone();
+  const tabPath = useTabPath();
   const client = useQueryClient();
   const [basket, setBasket] = useState<Basket>();
   const active = useRef(true);
@@ -167,7 +168,7 @@ function Shell({api, uid, storageKey, migrationWarning, pendingCoupon}: SessionP
       remember:(order:Order) => client.setQueryData(["order",uid,order.id],order)};
   }
   const store: Store = {
-    api, phone, searchKey:storageKey + ":search", ...catalog.data, user:profile.data ?? null, coupons:coupons.data ?? [], ...basket,
+    api, phone, tabPath, searchKey:storageKey + ":search", ...catalog.data, user:profile.data ?? null, coupons:coupons.data ?? [], ...basket,
     login:() => showSignIn(true), loginForCoupon:id => { pendingCoupon.current = id; showSignIn(true); }, notify, refresh:() => client.invalidateQueries(),
     saveAddresses:async addresses => {
       if (!uid || !profile.data) throw Error("Нэвтэрнэ үү.");
