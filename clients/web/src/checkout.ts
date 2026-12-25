@@ -1,6 +1,6 @@
 import type { Order } from "@reflex/contracts";
 import type { Checkout, StoreApi } from "./types";
-import { attachReceipt, attempts, checkoutBody, checkoutHash, checkoutReference, forgetAttempt, isPaidPurchase, referencedCheckout, reservationFor, retryRecord, trackCheckout, type Basket } from "./basket";
+import { attachReceipt, attempts, checkoutBody, checkoutHash, checkoutReference, forgetAttempt, isPaidPurchase, referencedCheckout, reservationFor, retryRecord, sameVariant, trackCheckout, type Basket } from "./basket";
 import { RequestError } from "./requestError";
 
 type Context = {
@@ -70,7 +70,12 @@ export async function placeCheckout(context:Context,data:Checkout,direct:string|
     // Refreshing or retrying the original history entry keeps its identity.
     const slot = direct ? context.storageKey + ":direct:v2:" + direct : undefined;
     const saved = slot ? readDirect(slot) : undefined;
-    const claims = snapshot ? attempts(snapshot) : [];
+    const basket = snapshot ?? await edit(current => current);
+    const overlaps = (lines:Checkout["items"]) => lines.some(line => data.items.some(item => sameVariant(item,line)));
+    const claims = attempts(basket).filter(a => {
+      const original = basket.reservations?.find(r => r.token === a.token)?.original;
+      return overlaps(original?.items ?? a.items);
+    });
     // Only delivered orders can be archived. Check those only for retries.
     const orders = claims.length || saved
       ? (await Promise.all([api.orders(false),api.orders(true)])).flat()
@@ -112,7 +117,7 @@ export async function placeCheckout(context:Context,data:Checkout,direct:string|
           throw new RequestError("earlier_order_paid",prior.id);
         }
         closed.add(claim.token);
-      } else if (!retryOrder && (prior || key === token) &&
+      } else if (!direct && !retryOrder && (prior || key === token) &&
           await checkoutHash(await bodyFor(claim.token)) === claim.hash) {
         key = claim.token;
         retryOrder = prior?.id;
@@ -126,9 +131,17 @@ export async function placeCheckout(context:Context,data:Checkout,direct:string|
       throw new RequestError("earlier_order_open",unpaid.id);
     }
 
-    // Orders can lag a lost checkout response. An exact retry is idempotent,
-    // but another key could invoice the same units after the first order is paid.
-    if (claims.some(a => a.hash && a.items.length && a.token !== key && !closed.has(a.token))) {
+    // An invoice-less reservation is still payable later from Orders. Protect
+    // its original variants even after a cart edit removes all cleanup units.
+    const reserved = orders.find(o => o.userId === uid && o.id !== retryOrder &&
+      o.paymentMethod === "qpay" && open(o) && overlaps(o.items));
+    if (reserved) {
+      remember(reserved);
+      throw new RequestError("earlier_order_reserved",reserved.id);
+    }
+
+    // Orders can lag a lost response. Allow an exact retry or unrelated items.
+    if (claims.some(a => a.hash && a.token !== key && !closed.has(a.token))) {
       throw new RequestError("basket_order_unresolved");
     }
 
@@ -143,7 +156,7 @@ export async function placeCheckout(context:Context,data:Checkout,direct:string|
     if (snapshot || reservation) {
       await edit(latest => {
         let next = snapshot ? commitAttempt(latest,snapshot,key,hash) : latest;
-        for (const old of closed) next = forgetAttempt(next,old);
+        if (snapshot) for (const old of closed) next = forgetAttempt(next,old);
         if (!reservation || next.reservations?.some(r => r.token === key)) return next;
         return {...next,reservations:[...(next.reservations ?? []),reservation]};
       });

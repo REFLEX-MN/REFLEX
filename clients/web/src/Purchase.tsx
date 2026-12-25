@@ -365,6 +365,8 @@ export function OrderDetail() {
   const payment = paymentSummary(o);
   const archive = o.customerArchivedAt ? "unarchive" : "archive";
   const expires = o.paymentSession?.expiresAt;
+  const addressRejected = action.variables === "resume" && action.error instanceof RequestError &&
+    action.error.code.startsWith("delivery_address_");
   const busy = action.isPending || query.isFetching;
   return <section className="purchase">
     <Link to="/orders">← Захиалгууд</Link>
@@ -387,6 +389,12 @@ export function OrderDetail() {
         </>}
         {waiting && !o.paymentSession?.invoiceId && !api.demo ? <>
           <p>Нэхэмжлэх үүсээгүй байна.</p>
+          {expires && <p className="muted">Захиалгын хугацаа · {date(expires)}</p>}
+          {addressRejected && <p className="error" role="alert">
+            Энэ хаягаар хүргэх боломжгүй байна. Нэхэмжлэх үүсээгүй захиалгыг засах, цуцлах боломжгүй.
+            Хугацаа дуусаж, захиалга автоматаар цуцлагдсаны дараа бараа, купон чөлөөлөгдөнө.
+            Тэгээд хаягаа шинэчилж дахин захиална уу.
+          </p>}
           {canResumeInvoice(o)
             ? <button className="primary" disabled={busy} onClick={() => action.mutate("resume")}>Анхны дүн, купоноор үргэлжлүүлэх</button>
             : <p>Захиалга хийсэн хөтчөөсөө үргэлжлүүлнэ үү. Бүртгэл нь устсан бол захиалгын хугацаа дуусахыг хүлээнэ үү.</p>}
@@ -415,7 +423,7 @@ export function OrderDetail() {
           {o.customerArchivedAt ? "Архиваас сэргээх" : "Архивлах"}</button>}
         {action.error instanceof RequestError && action.error.orderId &&
           <Link to={"/orders/" + encodeURIComponent(action.error.orderId)}>Өмнөх захиалгыг харах</Link>}
-        {(query.error || action.error) && <p className="error">{query.error?.message ?? action.error?.message}</p>}
+        {(query.error || (action.error && !addressRejected)) && <p className="error">{query.error?.message ?? action.error?.message}</p>}
         <h2>{o.deliveryOption === "pickup" ? "Дэлгүүрээс авах" : "Хүргэлтийн хаяг"}</h2>
         {o.deliveryAddress && <p>{addressText(o.deliveryAddress)}</p>}
         <p>{o.deliveryAddress?.phone || o.phone}</p>

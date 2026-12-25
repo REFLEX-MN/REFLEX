@@ -53,7 +53,7 @@ export function changeCart(basket:Basket, cart:Line[]): Basket {
   const pending = basket.pending?.map(order => ({...order,items:retained(order.items)})).filter(order => order.items.length);
   const submitting = basket.submitting && {...basket.submitting,items:retained(basket.submitting.items)};
   const preparing = basket.preparing && {...basket.preparing,items:retained(basket.preparing.items)};
-  const interrupted = basket.interrupted?.map(a => ({...a,items:retained(a.items)})).filter(a => a.items.length);
+  const interrupted = basket.interrupted?.map(a => ({...a,items:retained(a.items)}));
   return {...basket,cart,submitting,interrupted,preparing,pending};
 }
 
@@ -61,10 +61,10 @@ export function changeCart(basket:Basket, cart:Line[]): Basket {
 export function trackCheckout(basket:Basket, key:string, hash?:string): Basket {
   if (!basket.preparing) throw Error("Захиалгыг дахин шалгана уу.");
   // A lost response can precede the order becoming visible. Keep each
-  // unresolved claim until it is reconciled or its original units are gone.
+  // unresolved claim until reconciliation, even when there is nothing to deduct.
   const prior = attempts(basket);
   const submitting = prior.find(a => a.token === key) ?? {token:key,items:basket.preparing.items,hash};
-  const interrupted = prior.filter(a => a.token !== key && a.hash && a.items.length);
+  const interrupted = prior.filter(a => a.token !== key && a.hash);
   return {...basket,preparing:undefined,submitting,interrupted};
 }
 
@@ -96,7 +96,7 @@ export function settleBasket(basket:Basket, id:string, paid:boolean): Basket {
     .map(order => ({...order,items:remaining(order.items)})).filter(order => order.items.length);
   const submitting = basket.submitting && {...basket.submitting,items:remaining(basket.submitting.items)};
   const preparing = basket.preparing && {...basket.preparing,items:remaining(basket.preparing.items)};
-  const interrupted = basket.interrupted?.map(a => ({...a,items:remaining(a.items)})).filter(a => a.items.length);
+  const interrupted = basket.interrupted?.map(a => ({...a,items:remaining(a.items)}));
   return {...basket,cart:remaining(basket.cart),pending,submitting,interrupted,preparing};
 }
 

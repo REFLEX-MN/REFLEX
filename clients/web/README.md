@@ -46,6 +46,8 @@ If checkout loses its response, open Orders before submitting again. If the orde
 
 Connected purchases append a public reference to order notes, which can also appear in courier memos. This distinguishes identical purchases without exposing the retry key or depending on the device clock. Orders keeps a separate recovery record in this browser’s IndexedDB for each unfinished web purchase, scoped to the store and account. Removing basket items or closing the original tab leaves it intact. If you clear site data or use another browser, you can still open an existing invoice or receipt. An order without an invoice requires the original browser record to resume, otherwise you may need to wait for the reservation to expire. The recovery record contains the retry key, public reference, request digest, original items and coupon IDs. The address and notes stay out of browser retry storage.
 
+A pending QPay order without an invoice blocks a new checkout for the same product, size and color, even after removing and re-adding the item. Other variants remain available. If the saved delivery area is no longer eligible, the API cannot change the original request or cancel an order without an invoice. Wait for automatic cancellation after the displayed expiry, then update the address and reorder. The backend releases stock and coupons during reconciliation.
+
 The store checks for open invoices before submitting. The shared API may cancel an unpaid invoice created on another device after this check, even if the new invoice fails. Connected checkout asks the shopper to accept this possibility before proceeding.
 
 Choose the checkout mode to match the API deployment.

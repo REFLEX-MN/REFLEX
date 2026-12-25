@@ -720,7 +720,7 @@ test("an unseen basket order blocks a second invoice until the original payment 
   await expect(page.getByText("Төлсөн барааг сагснаас хасах")).toHaveCount(0);
 });
 
-test("Buy Now is not blocked by a saved order without a QPay invoice",async ({page}) => {
+async function interruptedReservation(page:Page) {
   await page.goto("/product/18");
   await page.getByText("Сагсанд нэмэх").click();
   await page.getByRole("link",{name:"Сагс (1)"}).click();
@@ -738,6 +738,32 @@ test("Buy Now is not blocked by a saved order without a QPay invoice",async ({pa
     order.paymentSession.invoiceId = null;
     localStorage.setItem(key,JSON.stringify(account));
   });
+  return attempt;
+}
+
+test("removing and re-adding an item links a changed checkout to its unfinished order",async ({page}) => {
+  await interruptedReservation(page);
+  await page.goto("/cart");
+  await page.getByLabel("Устгах").click();
+  await expect(page.getByText("Сагс хоосон байна")).toBeVisible();
+  await page.goto("/product/18");
+  await page.getByText("Сагсанд нэмэх").click();
+  await page.getByRole("link",{name:"Сагс (1)"}).click();
+  await page.getByText("Худалдан авах").click();
+  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  await page.getByLabel("Захиалгын тайлбар").fill("changed");
+  await page.getByText("QPay-аар төлөх").click();
+  await expect(page.getByRole("alert")).toContainText("Энэ бараа өмнөх захиалгад байгаа");
+  const orders = await page.evaluate(() => {
+    const key = "reflex.demo.v1." + localStorage.getItem("reflex.demo.v1");
+    return JSON.parse(localStorage.getItem(key)!).orders;
+  });
+  expect(orders).toHaveLength(1);
+  await expect(page.getByText("Өмнөх захиалгыг харах")).toHaveAttribute("href","/orders/" + orders[0].id);
+});
+
+test("Buy Now for an unrelated item is not blocked by a saved order without a QPay invoice",async ({page}) => {
+  const attempt = await interruptedReservation(page);
   await page.setViewportSize({width:390,height:844});
   await page.goto("/product/30");
   await page.getByRole("button",{name:"M",exact:true}).click();

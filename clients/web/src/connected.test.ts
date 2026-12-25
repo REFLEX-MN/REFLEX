@@ -256,3 +256,38 @@ test.each(["basket","replaced basket","closed tab"])("resume a reserved coupon w
   expect(read().reservations).toEqual([]);
   expect(read().pending?.[0]?.id).toBe(scenario === "basket" ? pending.id : undefined);
 });
+
+test("a removed reservation survives another checkout and protects its variant until reconciled",async () => {
+  const {context,data,read} = interruptedCheckout();
+  const {api} = context;
+  const checkout = vi.fn(api.checkout);
+  api.checkout = checkout;
+  vi.stubGlobal("fetch",vi.fn(async () => { throw Error("Lost response"); }));
+  await expect(placeCheckout(context,data,false)).rejects.toThrow("Lost response");
+  const [body,key] = checkout.mock.calls[0];
+  const other = [{...data.items[0],size:"S"}];
+  await context.edit(b => changeCart(b,other));
+  vi.mocked(window.confirm).mockReturnValueOnce(false);
+  await expect(placeCheckout(context,{...data,items:other},false)).rejects.toMatchObject({code:"checkout_declined"});
+  await context.edit(b => changeCart(b,data.items));
+  expect(read().interrupted).toMatchObject([{token:key,items:[]}]);
+  const changed = {...data,notes:"new request"};
+  vi.stubGlobal("sessionStorage",{getItem:() => null});
+  await expect(placeCheckout(context,changed,false)).rejects.toMatchObject({code:"basket_order_unresolved"});
+  await expect(placeCheckout(context,changed,"buy-now")).rejects.toMatchObject({code:"basket_order_unresolved"});
+
+  const prior = {id:"first",userId:"owner",paymentMethod:"qpay",paymentStatus:"pending",
+    status:"pending",notes:body.notes,items:body.items} as Order;
+  api.orders = async archived => archived ? [] : [prior];
+  api.verifyCheckout = async () => true;
+  for (const path of [false,"buy-now"] as const) {
+    await expect(placeCheckout(context,changed,path)).rejects.toMatchObject({code:"earlier_order_reserved",orderId:prior.id});
+  }
+  expect(checkout).toHaveBeenCalledOnce();
+  checkout.mockResolvedValueOnce({...prior,paymentStatus:"paid"});
+  await placeCheckout(context,data,false);
+  expect(checkout.mock.calls[1][1]).toBe(key);
+  expect(read().cart).toEqual(data.items);
+  expect(read().pending).toBeUndefined();
+  expect(read().reservations).toEqual([]);
+});
