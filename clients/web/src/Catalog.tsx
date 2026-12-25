@@ -131,7 +131,8 @@ export function Shop() {
       <span className="muted">{matches.length} бараа</span>
       <button className="filter-open" onClick={() => setOpen(true)}><SlidersHorizontal/> Шүүх</button>
       <select aria-label="Эрэмбэлэх" value={params.get("sort") || ""} onChange={e => change("sort", e.target.value)}>
-        <option value="">Шинэ эхэнд</option><option value="asc">Үнэ өсөхөөр</option>
+        {query && <option value="">Хамаарлаар</option>}
+        <option value={query ? "newest" : ""}>Шинэ эхэнд</option><option value="asc">Үнэ өсөхөөр</option>
         <option value="desc">Үнэ буурахаар</option><option value="discount">Их хямдралтай</option>
       </select>
     </div>

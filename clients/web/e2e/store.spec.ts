@@ -809,3 +809,23 @@ test("Buy Now for an unrelated item is not blocked by a saved order without a QP
   await expect(page.getByText("Туршилтаар төлөх")).toBeVisible();
   expect((await storedBasket(page,true)).submitting).toEqual(attempt);
 });
+
+test("phone search understands English, Mongolian and mixed descriptions", async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  await page.goto("/search");
+  const field = page.getByRole("searchbox");
+  const items = page.getByRole("article");
+  await field.fill("black leather jacket");
+  await expect(items).toHaveCount(1);
+  await expect(items).toContainText("Савхин хүрэм");
+  await field.fill("har savihn hurem");
+  await expect(items).toHaveCount(1);
+  await expect(items).toContainText("Савхин хүрэм");
+  await field.fill("сул футболк");
+  await expect(items).toHaveCount(1);
+  await expect(items).toContainText("Oversize футболк");
+  await field.fill("хар t-shirt");
+  await expect(items).toContainText("Oversize футболк");
+  await field.fill("red t-shirt");
+  await expect(page.getByText("Илэрц олдсонгүй")).toBeVisible();
+});

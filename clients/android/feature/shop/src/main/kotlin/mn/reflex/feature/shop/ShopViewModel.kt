@@ -20,6 +20,7 @@ import mn.reflex.core.domain.model.Category
 import mn.reflex.core.domain.model.HomeCatalog
 import mn.reflex.core.domain.model.Product
 import mn.reflex.core.domain.model.ProductSize
+import mn.reflex.core.domain.model.searchCatalog
 import mn.reflex.core.domain.repository.FavoritesRepository
 import mn.reflex.core.domain.repository.ProductLoadState
 import mn.reflex.core.domain.repository.ProductRepository
@@ -120,7 +121,7 @@ class ShopViewModel @Inject constructor(
     ) { catalogProducts, categories, filters ->
         val products = catalogProducts.products
         val available = baseProductsForFilters(products, catalogProducts.homeCatalog, filters.categoryId)
-        val filteredResult = applyFilters(available, filters)
+        val filteredResult = applyFilters(available.searchCatalog(filters.query, categories), filters)
         val shopCategories = shopCategories(categories, products)
         ShopCatalogUiState(
             products = products,
@@ -327,8 +328,7 @@ class ShopViewModel @Inject constructor(
         products: List<Product>,
         filters: FilterState
     ): FilteredProducts {
-        var result = applyPreSizeFilters(products, filters)
-        val productsBeforeSize = result
+        var result = products
 
         // Size filter
         if (filters.sizes.isNotEmpty()) {
@@ -354,25 +354,9 @@ class ShopViewModel @Inject constructor(
         }
 
         return FilteredProducts(
-            productsBeforeSize = productsBeforeSize,
+            productsBeforeSize = products,
             filteredProducts = result
         )
-    }
-
-    private fun applyPreSizeFilters(
-        products: List<Product>,
-        filters: FilterState
-    ): List<Product> {
-        var result = products
-
-        if (filters.query.isNotBlank()) {
-            result = result.filter {
-                it.name.contains(filters.query.trim(), ignoreCase = true) ||
-                    it.description.contains(filters.query.trim(), ignoreCase = true)
-            }
-        }
-
-        return result
     }
 
     private fun baseProductsForFilters(

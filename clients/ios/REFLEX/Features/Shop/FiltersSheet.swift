@@ -10,6 +10,7 @@ struct FiltersSheet: View {
     @Binding var maxPrice: Double
     @Binding var priceFilterActive: Bool
     let availableSizes: [ProductSize]
+    let searching: Bool
 
     private var hasActiveFilters: Bool {
         !selectedSizes.isEmpty || sortOption != .newest || priceFilterActive
@@ -29,7 +30,7 @@ struct FiltersSheet: View {
                         HStack(spacing: Spacing.xs) {
                             ForEach(SortOption.allCases, id: \.self) { option in
                                 SortOptionButton(
-                                    option: option,
+                                    label: searching && option == .newest ? "Хамаарлаар" : option.rawValue,
                                     isSelected: sortOption == option
                                 ) {
                                     withAnimation(.reflexQuick) {
@@ -175,13 +176,13 @@ struct FiltersSheet: View {
 
 // MARK: - Sort Option Button
 struct SortOptionButton: View {
-    let option: SortOption
+    let label: String
     let isSelected: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(option.rawValue)
+            Text(label)
                 .font(.reflexBody(12, weight: isSelected ? .semibold : .regular))
                 .foregroundColor(isSelected ? .onAccent : .textPrimary)
                 .padding(.horizontal, Spacing.sm)
@@ -192,7 +193,7 @@ struct SortOptionButton: View {
                 )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(option.rawValue)
+        .accessibilityLabel(label)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 }

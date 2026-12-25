@@ -304,6 +304,7 @@ fun ShopScreen(
 
     if (showFilterSheet) {
         FilterSheet(
+            searching = uiState.searchQuery.isNotBlank(),
             sortOption = uiState.sortOption,
             selectedSizes = uiState.selectedSizes,
             availableSizes = uiState.visibleFilterSizes,
@@ -717,6 +718,7 @@ private fun CategoryTile(
 
 @Composable
 private fun FilterSheet(
+    searching: Boolean,
     sortOption: SortOption,
     selectedSizes: Set<mn.reflex.core.domain.model.ProductSize>,
     availableSizes: List<mn.reflex.core.domain.model.ProductSize>,
@@ -786,7 +788,7 @@ private fun FilterSheet(
                 ) {
                     sortOptions.forEach { option ->
                         FilterToggleButton(
-                            text = option.label,
+                            text = if (searching && option == SortOption.NEWEST) "Хамаарлаар" else option.label,
                             selected = sortOption == option,
                             verticalPadding = ReflexTheme.spacing.xs,
                             onClick = {

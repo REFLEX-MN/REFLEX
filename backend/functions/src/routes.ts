@@ -45,6 +45,7 @@ import {
     RefundRequestSchema,
     ReviewModerationSchema,
     ReviewSubmissionSchema,
+    searchCatalog,
     SearchConfigResponseSchema,
     SeedJobResultSchema,
     SeedManifestSchema,
@@ -5679,7 +5680,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
         schema: {
             tags: ["Search"],
             querystring: z.object({
-                q: z.string().min(1),
+                q: z.string().min(1).max(200),
             }),
             response: {
                 200: z.array(CatalogProductSchema),
@@ -5687,14 +5688,12 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
         },
     }, async (request) => {
         const { q } = request.query as { q: string };
-        const query = q.trim().toLowerCase();
         const thumbnailBaseUrl = resolveExternalBaseUrl(request, "/v1/search");
-        const products = (await listPublicCatalogProducts(undefined, PUBLIC_CATALOG_MAX_LIMIT))
-            .filter((product) =>
-                product.name.toLowerCase().includes(query) ||
-                product.description.toLowerCase().includes(query),
-            );
-        return productsWithThumbnailProxyUrls(products, thumbnailBaseUrl);
+        const [products, categories] = await Promise.all([
+            listPublicCatalogProducts(undefined, PUBLIC_CATALOG_MAX_LIMIT),
+            listPublicCatalogCategories(),
+        ]);
+        return productsWithThumbnailProxyUrls(searchCatalog(products, q, categories), thumbnailBaseUrl);
     });
 
     app.get("/v1/delivery/metadata/boxfox", {
