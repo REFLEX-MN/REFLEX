@@ -129,6 +129,10 @@ export function createDemoApi(catalog: Catalog): StoreApi {
 
   return {
     demo: true,
+    async admin(id) {
+      const { demoAdmin } = await import("./admin/demo");
+      return demoAdmin(id, uid, catalog);
+    },
     watchUser(fn) {
       watchers.add(fn);
       fn(uid());

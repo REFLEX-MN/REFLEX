@@ -445,7 +445,9 @@ const AdminProductMutationSchema = ProductMutationSchema.extend({
 // `expectedStock` (update only, never stored) is the stock the admin form
 // loaded. When sent, the save applies the form's change on top of live stock
 // (see rebaseStockOnLive); without it the stock map is written as sent.
+const editorVersion = { expectedUpdatedAt: z.string().datetime().optional() };
 const AdminProductUpdateSchema = AdminProductMutationSchema.extend({
+    ...editorVersion,
     expectedStock: ProductMutationSchema.shape.stock.removeDefault().optional(),
 });
 
@@ -454,10 +456,24 @@ const OrderResponseSchema = OrderSchema.extend({
     items: z.array(OrderItemSnapshotSchema),
 });
 
+const AdminOrderStatusSchema = OrderStatusMutationSchema.extend({
+    expected: OrderSchema.pick({ status: true, paymentStatus: true }).optional(),
+});
+type ExpectedOrder = z.infer<typeof AdminOrderStatusSchema>["expected"];
+
+function checkOrderVersion(expected: ExpectedOrder, data: Record<string, unknown>) {
+    if (expected && (asString(data.status, "pending") !== expected.status
+        || asString(data.paymentStatus, "pending") !== expected.paymentStatus)) {
+        conflict("order_changed", "Order or payment changed. Refresh before updating the order");
+    }
+}
+
+const AdminCampaignUpdateSchema = CampaignMutationSchema.extend(editorVersion);
 // Category PUT doubles as "create with a custom id" in the admin app.
 // `createOnly: true` (never stored) makes that create fail with 409 instead of
 // overwriting an existing category with the same id.
 const AdminCategoryUpsertSchema = CategoryMutationSchema.extend({
+    ...editorVersion,
     createOnly: z.boolean().optional(),
 });
 
@@ -2494,10 +2510,23 @@ async function resolveViewerPhone(uid: string, viewerPhone: string | null) {
     badRequest("phone_required", "A verified phone number is required for orders");
 }
 
+function checkEditorVersion(expected: string | undefined, snapshot: FirebaseFirestore.DocumentSnapshot) {
+    if (expected && (!snapshot.exists || isoTimestamp(snapshot.get("updatedAt"), "") !== expected)) {
+        conflict("editor_stale", "This item changed or was deleted. Reopen it before saving");
+    }
+}
+
 async function setDocumentWithAuditTimestamps(
     ref: FirebaseFirestore.DocumentReference,
     payload: Record<string, unknown>,
+    expectedUpdatedAt?: string,
 ) {
+    if (expectedUpdatedAt) {
+        return db.runTransaction(async transaction => {
+            checkEditorVersion(expectedUpdatedAt, await transaction.get(ref));
+            transaction.update(ref, { ...payload, updatedAt: serverTimestamp() });
+        });
+    }
     const snapshot = await ref.get();
     await ref.set({
         ...payload,
@@ -4354,7 +4383,7 @@ async function recordAutomaticRefund(request: z.infer<typeof RefundRequestSchema
 async function finalizePaidOrder(
     orderId: string,
     paidAmount: number | null,
-    options: { allowMissingAmount?: boolean; cancelOrder?: boolean; expectedInvoiceId?: string } = {},
+    options: { allowMissingAmount?: boolean; cancelOrder?: boolean; expectedInvoiceId?: string; expected?: ExpectedOrder } = {},
 ) {
     const orderRef = db.collection(COLLECTIONS.orders).doc(orderId);
     const paymentRef = db.collection(COLLECTIONS.payments).doc(orderId);
@@ -4365,6 +4394,7 @@ async function finalizePaidOrder(
         }
 
         const orderData = orderSnapshot.data() || {};
+        checkOrderVersion(options.expected, orderData);
         if (options.expectedInvoiceId && orderData.paymentSession?.invoiceId !== options.expectedInvoiceId) {
             conflict("checkout_state_changed", "QPay invoice changed during settlement");
         }
@@ -6792,16 +6822,27 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
         const viewer = requireRole(request, ["staff", "admin"]);
         const { productId } = request.params as { productId: string };
         const body = AdminProductUpdateSchema.parse(request.body);
-        return withAdminIdempotency(request, viewer.uid, "admin:product:upsert", async () => {
+        return withAdminIdempotency(request, viewer.uid, "admin:product:upsert", async ({ operationId }) => {
             await assertPrimaryImageUniqueness(productId, body);
             const ref = db.collection(COLLECTIONS.products).doc(productId);
-            const { expectedStock, ...mutation } = body;
+            const { expectedStock, expectedUpdatedAt, ...mutation } = body;
+            // Indexing, restock notices or audit logging can fail after stock commits.
+            // Persist the receipt atomically so replaying the operation never reapplies its delta.
+            const receipt = db.collection(COLLECTIONS.opsState).doc("product_edit_" + operationId);
             const { previousStock, savedStock } = await db.runTransaction(async (transaction) => {
                 const previousSnapshot = await transaction.get(ref);
                 if (!previousSnapshot.exists) {
                     notFound("Product not found");
                 }
                 const previousStock = ProductMutationSchema.shape.stock.parse(previousSnapshot.get("stock"));
+                const applied = await transaction.get(receipt);
+                if (applied.exists) {
+                    return {
+                        previousStock: ProductMutationSchema.shape.stock.parse(applied.get("previousStock")),
+                        savedStock: ProductMutationSchema.shape.stock.parse(applied.get("savedStock")),
+                    };
+                }
+                checkEditorVersion(expectedUpdatedAt, previousSnapshot);
                 // Admin builds before 2.0 send no expectedStock; they keep the
                 // old last-write-wins save so live phones can still edit stock.
                 // With expectedStock, a metadata-only save keeps live stock and
@@ -6817,6 +6858,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                     createdAt: previousSnapshot.get("createdAt") || serverTimestamp(),
                     updatedAt: serverTimestamp(),
                 });
+                transaction.set(receipt, { productId, previousStock, savedStock, createdAt: serverTimestamp() });
                 return { previousStock, savedStock };
             });
             const snapshot = await ref.get();
@@ -6836,7 +6878,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 payload: body,
             });
             return product;
-        });
+        }, { operationIdFactory: newId });
     });
 
     app.delete("/v1/admin/products/:productId", {
@@ -6946,7 +6988,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
     }, async (request) => {
         const viewer = requireRole(request, CATALOG_ROLES);
         const { categoryId } = request.params as { categoryId: string };
-        const { createOnly, ...body } = AdminCategoryUpsertSchema.parse(request.body);
+        const { createOnly, expectedUpdatedAt, ...body } = AdminCategoryUpsertSchema.parse(request.body);
         return withAdminIdempotency(request, viewer.uid, "admin:category:upsert", async () => {
             const ref = db.collection(COLLECTIONS.categories).doc(categoryId);
             if (createOnly) {
@@ -6959,7 +7001,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                     throw error;
                 }
             } else {
-                await setDocumentWithAuditTimestamps(ref, body);
+                await setDocumentWithAuditTimestamps(ref, body, expectedUpdatedAt);
             }
             const snapshot = await ref.get();
             const category = mapCategory(snapshot.id, snapshot.data() || {});
@@ -7058,7 +7100,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
         schema: {
             tags: ["Admin"],
             params: z.object({ campaignId: z.string().min(1) }),
-            body: CampaignMutationSchema,
+            body: AdminCampaignUpdateSchema,
             response: {
                 200: CampaignSchema,
             },
@@ -7066,10 +7108,10 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
     }, async (request) => {
         const viewer = requireRole(request, CATALOG_ROLES);
         const { campaignId } = request.params as { campaignId: string };
-        const body = CampaignMutationSchema.parse(request.body);
+        const { expectedUpdatedAt, ...body } = AdminCampaignUpdateSchema.parse(request.body);
         return withAdminIdempotency(request, viewer.uid, "admin:campaign:upsert", async () => {
             const ref = db.collection(COLLECTIONS.campaigns).doc(campaignId);
-            await setDocumentWithAuditTimestamps(ref, body);
+            await setDocumentWithAuditTimestamps(ref, body, expectedUpdatedAt);
             const snapshot = await ref.get();
             const campaign = mapCampaign(snapshot.id, snapshot.data() || {});
             await invalidateCatalogContent();
@@ -7946,7 +7988,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
         schema: {
             tags: ["Admin"],
             params: z.object({ orderId: z.string().min(1) }),
-            body: OrderStatusMutationSchema,
+            body: AdminOrderStatusSchema,
             response: {
                 200: OrderResponseSchema,
             },
@@ -7954,7 +7996,10 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
     }, async (request) => {
         const viewer = requireRole(request, ["staff", "admin"]);
         const { orderId } = request.params as { orderId: string };
-        const body = OrderStatusMutationSchema.parse(request.body);
+        const body = AdminOrderStatusSchema.parse(request.body);
+        if (body.expected && body.paymentStatus) {
+            badRequest("invalid_payment_update", "Conditional fulfillment cannot change payment status");
+        }
         if (viewer.role !== "admin" && body.paymentStatus != null) {
             forbidden("Only admins can change payment status");
         }
@@ -7996,6 +8041,8 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 notFound("Order not found");
             }
 
+            checkOrderVersion(body.expected, snapshot.data() || {});
+            let expected = body.expected;
             const previousStatus = asString(snapshot.get("status"), "pending");
             if (asString(snapshot.get("paymentStatus")) === "refunded" && body.paymentStatus) {
                 conflict("payment_status_terminal", "Refunded payments cannot be reopened");
@@ -8028,7 +8075,9 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                         const settled = await finalizePaidOrder(orderId, payment.paidAmount, {
                             cancelOrder: true,
                             expectedInvoiceId: invoiceId,
+                            expected,
                         });
+                        if (expected) expected = { status: settled.status, paymentStatus: settled.paymentStatus };
                         if (settled.paymentStatus !== "paid") {
                             conflict("payment_amount_mismatch", "QPay did not return a positive payment amount");
                         }
@@ -8059,6 +8108,12 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 const orderData = current.data() || {};
                 const currentStatus = asString(orderData.status, "pending");
                 const currentPaymentStatus = asString(orderData.paymentStatus, "pending");
+                checkOrderVersion(expected, orderData);
+                if (body.expected && (body.status === "shipped" || body.status === "delivered")
+                    && (currentStatus === "pending" || currentStatus === "confirmed")
+                    && orderHasPreorderItems(mapOrder(orderId, orderData))) {
+                    conflict("ub_arrival_required", "Confirm receipt before shipping a preorder");
+                }
                 assertOrderStatusTransition(currentStatus, body.status);
                 if (currentPaymentStatus === "refunded" && body.paymentStatus) {
                     conflict("payment_status_terminal", "Refunded payments cannot be reopened");

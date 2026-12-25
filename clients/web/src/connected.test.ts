@@ -20,6 +20,11 @@ vi.mock("firebase/auth", () => ({
   },
   signInWithPhoneNumber: send,
   getAuth: () => auth,
+  inMemoryPersistence:"memory",
+  initializeAuth:(_app:unknown,config:{persistence:string})=>{
+    expect(config.persistence).toBe("memory");
+    return {currentUser:null};
+  },
 }));
 vi.mock("firebase/app-check", () => ({
   initializeAppCheck: () => ({}), ReCaptchaV3Provider: class {},
@@ -337,4 +342,85 @@ test("changing an unseen Buy Now request directs the shopper back to the product
     code:"direct_order_unresolved",message:expect.stringContaining("барааны хуудаснаас"),
   });
   expect(fetch).toHaveBeenCalledOnce();
+});
+
+test("admin bootstraps an allowlisted number, refreshes claims and uses the session endpoint",async ()=>{
+  const getIdTokenResult = vi.fn().mockResolvedValueOnce({claims:{role:"customer"}}).mockResolvedValue({claims:{role:"staff"}});
+  Object.assign(auth.currentUser,{getIdTokenResult});
+  const timestamp = "2026-12-25T00:00:00Z";
+  const fetch = vi.fn(async (url:string,init:RequestInit)=>{
+    expect(new Headers(init.headers).get("Authorization")).toBe("Bearer test-token");
+    if (url.endsWith("/bootstrap-allowlisted")) return Response.json({ok:true});
+    return Response.json({profile:{id:"owner",role:"staff",createdAt:timestamp,updatedAt:timestamp}});
+  });
+  vi.stubGlobal("fetch",fetch);
+  const admin = await connected().admin("owner");
+  expect((await admin.session()).canRecordSales).toBe(false);
+  expect(getIdTokenResult.mock.calls).toEqual([[true],[true]]);
+  expect(fetch.mock.calls.map(([url,init])=>[url,init.method])).toEqual([
+    ["https://example.invalid/v1/admin/bootstrap-allowlisted","POST"],
+    ["https://example.invalid/v1/admin/session","GET"],
+  ]);
+});
+
+test("admin writes use the original viewer, stock snapshot and idempotency key",async ()=>{
+  const fetch = vi.fn(async (_url:string,_init:RequestInit)=>Response.json({code:"forbidden"},{status:403}));
+  vi.stubGlobal("fetch",fetch);
+  const admin = await connected().admin("owner");
+  const product = {name:"Test",price:10,sizes:["S"],colors:[],images:[],description:"",sortOrder:0,
+    status:"active" as const,featured:false,isNewArrival:false,stock:{S:3},expectedStock:{S:4}};
+  await expect(admin.saveProduct("a b",product,"save")).rejects.toMatchObject({code:"forbidden"});
+  const [url,init] = fetch.mock.calls[0];
+  expect(url).toBe("https://example.invalid/v1/admin/products/a%20b");
+  expect(init.method).toBe("PUT");
+  expect(new Headers(init.headers).get("Idempotency-Key")).toBe("save");
+  expect(JSON.parse(String(init.body))).toEqual(product);
+  await expect(admin.status({id:"a",status:"confirmed",paymentStatus:"paid"},"processing","update")).rejects.toMatchObject({code:"forbidden"});
+  expect(fetch.mock.calls[1][1]).toMatchObject({method:"PATCH",body:'{"status":"processing","expected":{"status":"confirmed","paymentStatus":"paid"}}'});
+  auth.currentUser = {uid:"other",getIdToken:async ()=>"other"};
+  await expect(admin.status({id:"a",status:"pending",paymentStatus:"pending"},"cancelled","cancel")).rejects.toThrow("Нэвтрэлт өөрчлөгдсөн");
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+test("admin image upload sends raw bytes to the configured API only",async ()=>{
+  const file = new File(["image"],"product.jpg",{type:"image/jpeg"});
+  const fetch = vi.fn(async (url:string,_init:RequestInit)=>Response.json(url.endsWith("upload-url") ? {
+    objectPath:"products/a.jpg",uploadUrl:"https://different.invalid/v1/admin/media/upload?objectPath=products%2Fa.jpg",
+    publicUrl:"https://images.invalid/a.jpg",expiresAt:"2026-12-25T00:00:00Z",
+  } : {ok:true}));
+  vi.stubGlobal("fetch",fetch);
+  const admin = await connected().admin("owner");
+  expect((await admin.upload!(file)).publicUrl).toBe("https://images.invalid/a.jpg");
+  const [url,init] = fetch.mock.calls[1];
+  expect(url).toBe("https://example.invalid/v1/admin/media/upload?objectPath=products%2Fa.jpg");
+  expect(init.method).toBe("PUT");
+  expect(init.body).toBe(file);
+  expect(new Headers(init.headers).get("Content-Type")).toBe("image/jpeg");
+});
+
+test("a denied admin bootstrap does not request any staff data",async ()=>{
+  Object.assign(auth.currentUser,{getIdTokenResult:async()=>({claims:{}})});
+  const fetch = vi.fn(async ()=>Response.json({code:"forbidden"},{status:403}));
+  vi.stubGlobal("fetch",fetch);
+  const admin = await connected().admin("owner");
+  await expect(admin.session()).rejects.toMatchObject({code:"forbidden"});
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test("a remembered customer login cannot open the in-memory staff session", async ()=>{
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch",fetch);
+  const api = connected();
+  const staff = api.staffClient!();
+  expect(staff).toBe(api.staffClient!());
+  await expect((await staff.admin("owner")).session()).rejects.toThrow("Нэвтрэлт өөрчлөгдсөн");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("admin order reads are bounded, never cached and never follow redirects",async ()=>{
+  const fetch = vi.fn(async (_url:string,_init:RequestInit)=>Response.json([]));
+  vi.stubGlobal("fetch",fetch);
+  await (await connected().admin("owner")).orders();
+  expect(fetch.mock.calls[0][0]).toBe("https://example.invalid/v1/admin/orders?limit=200");
+  expect(fetch.mock.calls[0][1]).toMatchObject({cache:"no-store",redirect:"error"});
 });

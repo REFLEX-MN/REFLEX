@@ -253,7 +253,7 @@ const payments = {
   failed: "Төлбөр амжилтгүй", expired: "Хугацаа дууссан", refunded: "Буцаан олгосон",
 };
 
-function paymentSummary(order: Order) {
+export function paymentSummary(order: Order) {
   if (order.status === "cancelled" && order.refundRequest) {
     const refund = order.refundRequest;
     const label = refund.status === "requested" ? "Буцаан олгох хүсэлт илгээсэн" : payments.refunded;

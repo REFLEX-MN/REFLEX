@@ -10353,6 +10353,10 @@
                     "additionalProperties": false,
                     "nullable": true
                   },
+                  "expectedUpdatedAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
                   "expectedStock": {
                     "type": "object",
                     "additionalProperties": {
@@ -10817,6 +10821,10 @@
                     "type": "integer",
                     "default": 0
                   },
+                  "expectedUpdatedAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
                   "createOnly": {
                     "type": "boolean"
                   }
@@ -11263,6 +11271,10 @@
                   "sortOrder": {
                     "type": "integer",
                     "default": 0
+                  },
+                  "expectedUpdatedAt": {
+                    "type": "string",
+                    "format": "date-time"
                   }
                 },
                 "required": [
@@ -14106,6 +14118,38 @@
                       "failed",
                       "refunded"
                     ]
+                  },
+                  "expected": {
+                    "type": "object",
+                    "properties": {
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "pending",
+                          "confirmed",
+                          "processing",
+                          "shipped",
+                          "delivered",
+                          "cancelled"
+                        ]
+                      },
+                      "paymentStatus": {
+                        "type": "string",
+                        "enum": [
+                          "pending",
+                          "awaiting_payment",
+                          "paid",
+                          "expired",
+                          "failed",
+                          "refunded"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "status",
+                      "paymentStatus"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [

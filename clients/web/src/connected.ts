@@ -1,7 +1,7 @@
 import { checkoutBody, checkoutReference } from "./basket";
 import { mergeStoredAddresses } from "./addresses";
 import { initializeApp } from "firebase/app";
-import { getAuth, onAuthStateChanged, RecaptchaVerifier, signInWithPhoneNumber, signOut } from "firebase/auth";
+import { getAuth, initializeAuth, inMemoryPersistence, onAuthStateChanged, RecaptchaVerifier, signInWithPhoneNumber, signOut } from "firebase/auth";
 import { getToken, initializeAppCheck, ReCaptchaV3Provider } from "firebase/app-check";
 import {
   UpdateAddressesRequestSchema, CatalogHomeResponseSchema, ProductSchema, ProductReviewSchema, CouponSchema,
@@ -22,7 +22,7 @@ const product = ProductSchema.extend({
 });
 const alert = z.object({ productId: z.string(), size: z.string(), status: z.string() });
 
-export function connected(): StoreApi {
+export function connected(staff = false): StoreApi {
   const env = import.meta.env;
   const base = env.VITE_API_BASE?.replace(/\/$/, "");
   const options = {
@@ -35,8 +35,10 @@ export function connected(): StoreApi {
     (env.VITE_APP_CHECK_SITE_KEY && !options.appId)) throw Error("Missing web configuration");
   const mobile = env.VITE_CHECKOUT_MODE === "mobile";
   let products: Catalog["products"] = [];
-  const app = initializeApp(options);
-  const auth = getAuth(app);
+  // A remembered storefront login must never open the staff console on a shared device.
+  const app = staff ? initializeApp(options,"reflex-admin") : initializeApp(options);
+  const auth = staff ? initializeAuth(app,{persistence:inMemoryPersistence}) : getAuth(app);
+  let staffClient:StoreApi|undefined;
   const check = env.VITE_APP_CHECK_SITE_KEY && initializeAppCheck(app, {
     provider: new ReCaptchaV3Provider(env.VITE_APP_CHECK_SITE_KEY), isTokenAutoRefreshEnabled: true,
   });
@@ -44,7 +46,8 @@ export function connected(): StoreApi {
 
   async function request<T extends z.ZodTypeAny>(path: string, schema: T, method = "GET", data?: unknown, key?: string, expectedUid?: string, dispatched?: () => void): Promise<z.output<T>> {
     const headers = new Headers();
-    if (data !== undefined) headers.set("Content-Type", "application/json");
+    const binary = data instanceof Blob;
+    if (data !== undefined) headers.set("Content-Type", binary ? data.type : "application/json");
     if (key) headers.set("Idempotency-Key", key);
     const viewer = auth.currentUser;
     // Approval preceded asynchronous work. Never send that payload under a successor login.
@@ -54,12 +57,17 @@ export function connected(): StoreApi {
     const publicRead = method === "GET" && (path.startsWith("catalog/") || path.startsWith("delivery/metadata/"));
     if (check && !publicRead) headers.set("X-Firebase-AppCheck", (await getToken(check)).token);
     if (auth.currentUser !== viewer) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
-    const response = fetch(base + "/v1/" + path, {method, headers, body: JSON.stringify(data)});
+    const response = fetch(base + "/v1/" + path, {method, headers,
+      ...(path.startsWith("admin/") ? {cache:"no-store" as const,redirect:"error" as const} : {}),
+      body: binary ? data : JSON.stringify(data)});
     dispatched?.();
     const res = await response;
+    if (expectedUid && auth.currentUser !== viewer) throw new RequestError("unauthorized");
     if (!res.ok) {
       const error = await res.json().catch(() => null);
-      throw new RequestError(error?.code, typeof error?.details?.orderId === "string" ? error.details.orderId : undefined);
+      const code = path.startsWith("admin/") && [401,403].includes(res.status)
+        ? (res.status === 401 ? "unauthorized" : "forbidden") : error?.code;
+      throw new RequestError(code, typeof error?.details?.orderId === "string" ? error.details.orderId : undefined);
     }
     return schema.parse(await res.json());
   }
@@ -77,6 +85,18 @@ export function connected(): StoreApi {
 
   return {
     demo: false,
+    staffClient:staff ? undefined : () => staffClient ??= connected(true),
+    async admin(uid) {
+      const { connectedAdmin } = await import("./admin/api");
+      return connectedAdmin(
+        (path, schema, method, data, key) => request("admin/" + path, schema, method, data, key, uid),
+        async () => {
+          const viewer = auth.currentUser;
+          if (viewer?.uid !== uid) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+          return (await viewer.getIdTokenResult(true)).claims.role;
+        },
+      );
+    },
     watchUser: fn => onAuthStateChanged(auth, user => fn(user?.uid ?? null)),
     async sendCode(phone, element, signal) {
       signal?.throwIfAborted();

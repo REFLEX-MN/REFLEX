@@ -179,6 +179,23 @@ describe("admin session route", () => {
         await app.close();
     });
 
+    it("allows the configured admin site, disables caching and rejects other browser origins", async () => {
+        const request = (origin: string) => app.inject({
+            method: "GET", url: "/v1/admin/session",
+            headers: { authorization: "Bearer staff-token", origin },
+        });
+        const allowed = await request("https://reflexshop.mn");
+        expect(allowed.statusCode).toBe(200);
+        expect(allowed.headers["access-control-allow-origin"]).toBe("https://reflexshop.mn");
+        expect(allowed.headers["cache-control"]).toContain("no-store");
+        expect((await request("https://unrelated.invalid")).statusCode).toBe(403);
+        const preflight = await app.inject({
+            method: "OPTIONS", url: "/v1/admin/orders/example/status",
+            headers: { origin: "https://reflexshop.mn", "access-control-request-method": "PATCH" },
+        });
+        expect(preflight.headers["access-control-allow-methods"]).toContain("PATCH");
+    });
+
     it("returns a minimal admin profile without depending on customer bootstrap data", async () => {
         const response = await app.inject({
             method: "GET",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { QueryClient, QueryClientProvider, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Heart, Search, ShoppingBag, UserRound } from "lucide-react";
@@ -277,7 +277,17 @@ function Session(props: SessionProps) {
   return <QueryClientProvider client={client}><Shell {...props}/></QueryClientProvider>;
 }
 
+const Admin = lazy(() => import("./admin/Admin"));
+
 export function App({api}: {api:StoreApi}) {
+  const {pathname} = useLocation();
+  if (pathname === "/admin" || pathname.startsWith("/admin/")) {
+    return <Suspense fallback={<p>Ачаалж байна…</p>}><Admin api={api}/></Suspense>;
+  }
+  return <Storefront api={api}/>;
+}
+
+function Storefront({api}: {api:StoreApi}) {
   const pendingCoupon = useRef<string|null>(null);
   const [uid,setUid] = useState<string|null>();
   const prefix = "reflex:" + (api.demo ? "demo" : import.meta.env.VITE_FIREBASE_PROJECT_ID) + ":basket:";
