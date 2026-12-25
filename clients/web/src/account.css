@@ -1,0 +1,66 @@
+.customer {
+  padding-block: 30px 60px;
+  overflow-wrap: anywhere;
+}
+.customer-layout {
+  display: grid;
+  grid-template-columns: minmax(215px, 24%) minmax(0, 580px);
+  gap: 6%;
+  margin-top: 28px;
+}
+.customer-layout nav {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+.customer-layout nav :is(a, button) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 4px;
+  border-bottom: 1px solid #333;
+  color: #bbb;
+  text-align: left;
+}
+.customer-layout nav :is([aria-current="page"], :hover) {
+  color: #fff;
+  border-color: #fff;
+}
+.customer-layout nav [aria-current="page"] { font-weight: 700; }
+.customer-layout h2 { font-size: 21px; }
+.customer-layout fieldset { min-width: 0; padding: 0; margin: 20px 0 0; border: 0; }
+.customer-layout details { line-height: 1.6; }
+.customer-layout summary { cursor: pointer; }
+.customer-layout details a, .customer-actions button:not(.primary, .secondary) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.customer-form, .customer-form label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+}
+.customer-form p { margin: 0; line-height: 1.5; }
+.customer-form label { gap: 7px; font-size: 14px; }
+.customer-form :is(input, textarea, select) { width: 100%; min-width: 0; }
+.customer-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.customer-phone, .customer-actions, .customer-option {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.customer-actions { flex-wrap: wrap; font-size: 14px; }
+.customer-actions button { min-height: 36px; }
+.customer-option { justify-content: space-between; min-height: 40px; }
+.customer-option input { width: 18px; height: 18px; accent-color: #fff; }
+.customer-row { border-bottom: 1px solid #333; padding-block: 16px; margin-bottom: 14px; }
+.customer-row p { line-height: 1.5; margin: 7px 0; }
+
+@media (max-width: 720px) {
+  .customer { padding-top: 20px; }
+  .customer-layout { grid-template-columns: minmax(0, 1fr); gap: 28px; margin-top: 12px; }
+  .customer-layout nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
+  .customer-layout nav :is(a, button) { font-size: 14px; padding-inline: 0; }
+  .customer-form :is(input, textarea, select) { font-size: 16px; }
+}

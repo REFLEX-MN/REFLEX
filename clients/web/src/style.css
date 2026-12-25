@@ -1,0 +1,140 @@
+* { box-sizing: border-box }
+:root { color-scheme: dark; font: 15px Helvetica,Arial,sans-serif; background:#000; color:#fff; accent-color:white }
+body,h1,h2,h3,h4 { margin:0 }
+a,button { color:inherit; text-decoration:none; cursor:pointer }
+button,input,textarea,select { font:inherit; color:inherit; border-radius:0 }
+button { background:none; padding:0; border:0 }
+button:disabled { opacity:.55; cursor:default }
+button:not(:disabled):hover, a:hover { color:#ccc }
+svg { display:block; flex:none; stroke-width:1.65 }
+input:not([type=checkbox],[type=radio],[type=range]),textarea,select {
+  border:1px solid #444; background:#101010; padding:12px; width:100%; min-width:0;
+}
+:focus-visible { outline:2px solid #fff; outline-offset:2px }
+.primary,.secondary { display:inline-flex; align-items:center; justify-content:center; gap:8px; padding:12px 18px; min-height:44px; text-align:center; font-weight:bold }
+.secondary { border:1px solid #555 }
+.primary,.primary:not(:disabled):hover { background:white; color:black }
+.primary:not(:disabled):hover { background:#ddd }
+.muted { color:#aaa }
+.error,.red { color:#ff655f }
+.container { width:min(94%,1340px); margin-inline:auto }
+main { min-height:60vh }
+.mast,.tools,.tools a,.mast form,.tabs,.section-title,.section-title a,.offer,.offer button,.offer a,footer,.filters h3,.filters label {
+  display:flex; align-items:center;
+}
+.mast { justify-content:space-between; padding:20px 0; border-bottom:1px solid #2c2c2c; gap:24px }
+.brand { font:bold italic 34px/1 Helvetica,Arial,sans-serif; letter-spacing:-1.6px }
+.mast form { background:#181818; width:48% }
+.mast form button { padding:11px 12px 11px 16px }
+.mast svg,.section-title svg,.offer svg { width:21px; height:21px }
+.mast form input[type=search] { background:none; border:none; padding-left:0; font-size:15px }
+.tools { gap:22px }
+.tools a { gap:7px; min-height:36px }
+.tools small { color:#999 }
+.tabs { gap:3.4%; overflow:auto; white-space:nowrap; scrollbar-width:none; box-shadow:inset 0 -1px #282828; color:#ccc }
+.tabs a { padding:16px 0; border-bottom:2px solid transparent }
+.tabs a[aria-current],.tabs a:hover { color:white; border-color:white; font-weight:bold }
+.offer { gap:16px; padding:16px 20px; background:#260c0c; border-block:1px solid #66211e }
+.offer b { font-size:24px; letter-spacing:-1px; color:#ff635e }
+.offer button,.offer a { margin-left:auto; gap:7px; font-weight:bold }
+.campaign img { width:100%; max-height:50vh; display:block; object-fit:cover }
+.section-title { padding:26px 0 17px; gap:18px }
+.section-title h1,.section-title h2,h1.section-title { font-size:clamp(19px,2vw,27px); letter-spacing:-.7px; overflow-wrap:anywhere }
+.section-title a { gap:7px; margin-left:auto }
+.section-title time { font:600 16px monospace; color:#ff635e }
+.grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); align-content:start; gap:24px 12px }
+.tile { position:relative; min-width:0 }
+.tile a { display:block }
+.photo { aspect-ratio:4/5; background:#171717; position:relative }
+.photo img { width:100%; height:100%; display:block; object-fit:cover; object-position:50% 34% }
+.photo img[src$="/8.webp"] { object-position:center }
+.photo b { position:absolute; top:10px; left:10px; background:#151515; color:white; padding:5px 7px; font-size:12px }
+.photo b.discount { background:#ca2922 }
+.tile-info { margin-top:10px; padding-right:38px; line-height:1.5; overflow-wrap:anywhere }
+.tile-info strong { display:block }
+.tile-info s { color:#aaa; font-size:.87em; margin-left:5px; font-weight:400 }
+.tile button { position:absolute; right:0; display:grid; place-items:center }
+.tile .save { top:0; width:44px; height:44px; filter:drop-shadow(0 1px 2px #333) }
+.save svg { width:21px }
+.tile .plus { bottom:5px; width:32px; height:32px; border:1px solid #444 }
+.tile .plus:hover,.size-list button:hover { border-color:#fff }
+.section-title select { margin-left:auto; width:auto; background:black; border:none; padding:8px 0; font-size:14px }
+.catalog { display:grid; grid-template-columns:21% minmax(0,1fr); gap:2% }
+.catalog aside { border-right:1px solid #333; padding-right:10% }
+.catalog .grid { gap:22px 9px }
+.catalog .tile-info { font-size:13px }
+.filter-open { display:none }
+.filters h3 { padding:8px 0 20px; font-size:16px; gap:9px }
+.filters fieldset { border:0; margin:0; min-width:0; padding:0 0 20px }
+.filters legend { padding:18px 0 12px; font-weight:bold; border-top:1px solid #333; width:100% }
+.filters label { font-size:14px; gap:10px; padding:7px 0; cursor:pointer }
+.filters input[type=checkbox] { width:16px; height:16px; margin:0 }
+.size-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(36px,1fr)); gap:4px }
+.size-list button { border:1px solid #484848; padding:10px 0; font-size:13px; overflow-wrap:anywhere }
+.size-list button[aria-pressed=true] { background:white; color:black }
+.price-range { display:grid; align-items:center; height:30px; position:relative }
+.price-range:before { content:''; height:2px; background:#aaa; grid-area:1/1 }
+.price-range input { appearance:none; width:100%; background:none; margin:0; pointer-events:none; grid-area:1/1 }
+.price-range input::-webkit-slider-thumb { appearance:none; width:14px; height:14px; background:white; pointer-events:auto; cursor:grab }
+.price-range input::-moz-range-thumb { width:14px; height:14px; background:white; border:none; border-radius:0; pointer-events:auto; cursor:grab }
+.limits { display:flex; justify-content:space-between; font-size:13px }
+.reset { text-decoration:underline; text-underline-offset:4px; font-size:14px }
+.filters .primary { width:100%; margin-top:24px }
+footer { border-top:1px solid #333; margin-top:56px; padding:28px 0; gap:24px; flex-wrap:wrap; color:#aaa; font-size:14px }
+dialog { background:black; border:1px solid #444; width:min(460px,94%); max-height:92dvh; padding:0; color:#fff }
+dialog::backdrop { background:#000b }
+body:has(dialog[open]) { overflow:hidden }
+.modal { padding:24px }
+.modal .close { position:absolute; top:12px; right:12px; padding:6px; z-index:1 }
+.signin { display:grid; margin:6vh auto; gap:24px; max-width:390px }
+.toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); text-align:center; padding:14px 20px; background:#fff; color:black; font-weight:bold; pointer-events:none; width:max-content; max-width:92% }
+@media(max-width:1100px) {
+  .catalog { grid-template-columns:24% 1fr }
+  .catalog .grid { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .tile-info s { display:block; margin:0 }
+  .tabs { gap:25px }
+}
+@media(max-width:800px) {
+  .grid,.catalog .grid { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .catalog { display:block }
+  .catalog aside { display:none }
+  .filter-open { display:flex; align-items:center; gap:5px }
+  .catalog-title { flex-wrap:wrap; gap:10px }
+  .catalog-title h1 { margin-right:auto }
+  .catalog-title .muted { display:none }
+  .catalog-title select { margin-left:6px }
+  .tools { gap:14px }
+  .brand { font-size:28px }
+  .offer { padding:12px; gap:10px; font-size:14px }
+  .offer b { font-size:20px }
+}
+@media(max-width:600px) {
+  :root { font-size:14px }
+  .mast { flex-wrap:wrap; padding:12px 0; gap:10px }
+  .mast form { order:3; width:100% }
+  .mast form input[type=search] { font-size:16px }
+  .tabs { gap:20px }
+  .tabs a { padding:14px 0 }
+  .offer { display:grid; grid-template-columns:1fr auto; gap:4px; font-size:13px }
+  .offer button,.offer a { grid-area:1/2/3/3 }
+  .offer span { font-size:11px }
+  .section-title { gap:10px; padding:20px 0 13px; font-size:13px }
+  .section-title h2 { font-size:16px }
+  .section-title svg { width:16px }
+  .section-title time { font-size:12px; letter-spacing:-1px }
+  .catalog-title h1 { width:100% }
+  .catalog-title select { margin-left:auto }
+  .grid,.catalog .grid { gap:18px 8px }
+  .tile-info,.catalog .tile-info { font-size:12px; margin-top:8px; padding-right:30px }
+  .tile .plus { width:28px; height:30px; bottom:4px }
+  .tile .save { width:36px; height:36px }
+  .photo b { top:6px; left:6px; font-size:10px }
+  footer { gap:16px; font-size:12px }
+}
+@media(max-width:380px) {
+  .section-title { gap:6px; font-size:12px }
+  .section-title h2 { font-size:14px }
+  .offer { padding:9px }
+  .brand { font-size:25px }
+  .tools { gap:10px }
+}
