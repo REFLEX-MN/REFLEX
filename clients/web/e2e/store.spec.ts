@@ -502,16 +502,32 @@ async function loseInvoiceResponse(page:Page) {
   await expect(page.getByText("Lost invoice response")).toBeVisible();
 }
 
+async function startBasketPickup(page:Page, login = false) {
+  await page.goto("/product/18");
+  await page.getByText("Сагсанд нэмэх").click();
+  await page.getByRole("link",{name:"Сагс (1)"}).click();
+  await page.getByText("Худалдан авах").click();
+  if (login) await signIn(page);
+  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+}
+
+test("an exact retry after removal recovers the original invoice and preserves the new unit",async ({page}) => {
+  await startBasketPickup(page,true);
+  await loseInvoiceResponse(page);
+  await page.goto("/cart");
+  await page.getByLabel("Устгах").click();
+  await expect(page.getByText("Сагс хоосон байна")).toBeVisible();
+  await startBasketPickup(page);
+  await page.getByText("QPay-аар төлөх").click();
+  await page.getByText("Туршилтаар төлөх").click();
+  await expect(page.getByText("Захиалгын явц")).toBeVisible();
+  await expect(page.getByRole("link",{name:"Сагс (1)"})).toBeVisible();
+  await page.goto("/orders");
+  await expect(page.locator(".purchase-row")).toHaveCount(1);
+});
+
 test("manual receipt recovery retires the key before an identical repeat purchase", async ({page}) => {
-  async function checkout(login = false) {
-    await page.goto("/product/18");
-    await page.getByText("Сагсанд нэмэх").click();
-    await page.getByRole("link",{name:"Сагс (1)"}).click();
-    await page.getByText("Худалдан авах").click();
-    if (login) await signIn(page);
-    await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
-  }
-  await checkout(true);
+  await startBasketPickup(page,true);
   await loseInvoiceResponse(page);
   await page.goto("/orders");
   await page.locator(".purchase-row").first().click();
@@ -519,7 +535,7 @@ test("manual receipt recovery retires the key before an identical repeat purchas
   await page.getByText("Туршилтаар төлөх").click();
   await page.getByText("Төлсөн барааг сагснаас хасах").click();
   await expect(page.getByRole("link",{name:"Сагс (0)"})).toBeVisible();
-  await checkout();
+  await startBasketPickup(page);
   await page.getByText("QPay-аар төлөх").click();
   await expect(page).toHaveURL(/\/orders\//);
   expect(page.url()).not.toBe(first);
@@ -721,12 +737,7 @@ test("an unseen basket order blocks a second invoice until the original payment 
 });
 
 async function interruptedReservation(page:Page) {
-  await page.goto("/product/18");
-  await page.getByText("Сагсанд нэмэх").click();
-  await page.getByRole("link",{name:"Сагс (1)"}).click();
-  await page.getByText("Худалдан авах").click();
-  await signIn(page);
-  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  await startBasketPickup(page,true);
   await loseInvoiceResponse(page);
   const attempt = (await storedBasket(page,true)).submitting;
   await page.evaluate(() => {
@@ -746,11 +757,7 @@ test("removing and re-adding an item links a changed checkout to its unfinished 
   await page.goto("/cart");
   await page.getByLabel("Устгах").click();
   await expect(page.getByText("Сагс хоосон байна")).toBeVisible();
-  await page.goto("/product/18");
-  await page.getByText("Сагсанд нэмэх").click();
-  await page.getByRole("link",{name:"Сагс (1)"}).click();
-  await page.getByText("Худалдан авах").click();
-  await page.getByRole("button",{name:"Дэлгүүрээс авах"}).click();
+  await startBasketPickup(page);
   await page.getByLabel("Захиалгын тайлбар").fill("changed");
   await page.getByText("QPay-аар төлөх").click();
   await expect(page.getByRole("alert")).toContainText("Энэ бараа өмнөх захиалгад байгаа");

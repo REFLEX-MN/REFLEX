@@ -10,7 +10,7 @@ const tracking = z.object({token:z.string(),items:CheckoutItemRequestSchema.arra
 const originalLines = QPayCheckoutRequestSchema.pick({items:true,couponIds:true});
 export const retryRecord = z.object({token:z.string(),hash:z.string()});
 const reservation = retryRecord.extend({reference:z.string(),original:originalLines});
-const attempt = tracking.extend({hash:z.string().optional()});
+const attempt = tracking.extend({hash:z.string().optional(),attemptedAt:z.number().optional()});
 const saved = z.object({
   cart: CheckoutItemRequestSchema.array(), favorites: z.string().array(),
   preparing: tracking.optional(),
@@ -25,6 +25,15 @@ export type Basket = z.infer<typeof saved>;
 export function attempts(basket:Basket) {
   const earlier = basket.interrupted ?? [];
   return basket.submitting ? [basket.submitting,...earlier] : earlier;
+}
+
+// A browser upgrade or a clock correction must not immediately discard an
+// ambiguous request. Give it a full payment window from the first check.
+export function dateAttempts(basket:Basket, now:number):Basket {
+  const undated = (a:z.infer<typeof attempt>) => a.attemptedAt == null || a.attemptedAt > now;
+  if (!attempts(basket).some(undated)) return basket;
+  const stamp = (a:z.infer<typeof attempt>) => undated(a) ? {...a,attemptedAt:now} : a;
+  return {...basket,submitting:basket.submitting && stamp(basket.submitting),interrupted:basket.interrupted?.map(stamp)};
 }
 
 export function reservationFor(basket:Basket, order:Order) {
@@ -65,7 +74,7 @@ export function trackCheckout(basket:Basket, key:string, hash?:string): Basket {
   const prior = attempts(basket);
   const submitting = prior.find(a => a.token === key) ?? {token:key,items:basket.preparing.items,hash};
   const interrupted = prior.filter(a => a.token !== key && a.hash);
-  return {...basket,preparing:undefined,submitting,interrupted};
+  return {...basket,preparing:undefined,submitting:{...submitting,attemptedAt:Date.now()},interrupted};
 }
 
 export function attachReceipt(basket:Basket, order:Pick<Order,"id"|"createdAt">, token = basket.submitting?.token): Basket {

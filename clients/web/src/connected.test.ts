@@ -267,8 +267,8 @@ test("a removed reservation survives another checkout and protects its variant u
   const [body,key] = checkout.mock.calls[0];
   const other = [{...data.items[0],size:"S"}];
   await context.edit(b => changeCart(b,other));
-  vi.mocked(window.confirm).mockReturnValueOnce(false);
-  await expect(placeCheckout(context,{...data,items:other},false)).rejects.toMatchObject({code:"checkout_declined"});
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({code:"product_out_of_stock"},{status:400}));
+  await expect(placeCheckout(context,{...data,items:other},false)).rejects.toMatchObject({code:"product_out_of_stock"});
   await context.edit(b => changeCart(b,data.items));
   expect(read().interrupted).toMatchObject([{token:key,items:[]}]);
   const changed = {...data,notes:"new request"};
@@ -280,14 +280,48 @@ test("a removed reservation survives another checkout and protects its variant u
     status:"pending",notes:body.notes,items:body.items} as Order;
   api.orders = async archived => archived ? [] : [prior];
   api.verifyCheckout = async () => true;
+  await context.edit(b => ({...b,interrupted:b.interrupted?.map(a => ({...a,attemptedAt:1}))}));
   for (const path of [false,"buy-now"] as const) {
     await expect(placeCheckout(context,changed,path)).rejects.toMatchObject({code:"earlier_order_reserved",orderId:prior.id});
   }
-  expect(checkout).toHaveBeenCalledOnce();
+  expect(checkout).toHaveBeenCalledTimes(2);
   checkout.mockResolvedValueOnce({...prior,paymentStatus:"paid"});
   await placeCheckout(context,data,false);
-  expect(checkout.mock.calls[1][1]).toBe(key);
+  expect(checkout.mock.calls[2][1]).toBe(key);
   expect(read().cart).toEqual(data.items);
   expect(read().pending).toBeUndefined();
   expect(read().reservations).toEqual([]);
+});
+
+test.each(["current","legacy"])("a missing %s basket order times out only after both lists load",async version => {
+  const {context,data,read} = interruptedCheckout();
+  const {api} = context;
+  const checkout = vi.fn(api.checkout);
+  api.checkout = checkout;
+  vi.stubGlobal("fetch",vi.fn(async () => { throw Error("Lost response"); }));
+  const start = Date.now();
+  const clock = vi.spyOn(Date,"now").mockReturnValue(start);
+  try {
+    await expect(placeCheckout(context,data,false)).rejects.toThrow("Lost response");
+    const key = read().submitting!.token;
+    const changed = {...data,notes:"change"};
+    if (version === "legacy") {
+      await context.edit(b => ({...b,submitting:{...b.submitting!,attemptedAt:undefined}}));
+      await expect(placeCheckout(context,changed,false)).rejects.toMatchObject({code:"basket_order_unresolved"});
+    }
+    clock.mockReturnValue(start + 14 * 60_000);
+    await expect(placeCheckout(context,data,false)).rejects.toThrow("Lost response");
+    expect(checkout.mock.calls[1][1]).toBe(key);
+    clock.mockReturnValue(start + 16 * 60_000);
+    await expect(placeCheckout(context,changed,false)).rejects.toMatchObject({code:"basket_order_unresolved"});
+    clock.mockReturnValue(start + 30 * 60_000);
+    api.orders = async archived => { if (archived) throw Error("offline"); return []; };
+    await expect(placeCheckout(context,changed,false)).rejects.toThrow("offline");
+    expect(read().submitting?.token).toBe(key);
+    api.orders = async () => [];
+    await expect(placeCheckout(context,changed,false)).rejects.toThrow("Lost response");
+    expect(checkout).toHaveBeenCalledTimes(3);
+    expect(checkout.mock.calls[2][1]).not.toBe(key);
+    expect(read().reservations?.map(r => r.token)).toEqual([checkout.mock.calls[2][1]]);
+  } finally { clock.mockRestore(); }
 });

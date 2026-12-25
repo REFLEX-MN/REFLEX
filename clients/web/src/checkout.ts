@@ -1,7 +1,10 @@
 import type { Order } from "@reflex/contracts";
 import type { Checkout, StoreApi } from "./types";
-import { attachReceipt, attempts, checkoutBody, checkoutHash, checkoutReference, forgetAttempt, isPaidPurchase, referencedCheckout, reservationFor, retryRecord, sameVariant, trackCheckout, type Basket } from "./basket";
+import { attachReceipt, attempts, checkoutBody, checkoutHash, checkoutReference, dateAttempts, forgetAttempt, isPaidPurchase, referencedCheckout, reservationFor, retryRecord, sameVariant, trackCheckout, type Basket } from "./basket";
 import { RequestError } from "./requestError";
+
+// Match the shared QPay hold. Age alone never releases an existing order.
+const paymentWindow = 15 * 60_000;
 
 type Context = {
   api: StoreApi;
@@ -62,7 +65,10 @@ export async function placeCheckout(context:Context,data:Checkout,direct:string|
     const {api,uid,edit,active,remember,checkPrice} = context;
     if (!active()) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
     const token = crypto.randomUUID();
-    const snapshot = direct ? undefined : await edit(basket => {
+    const checkedAt = Date.now();
+    const basket = await edit(current => {
+      const basket = dateAttempts(current,checkedAt);
+      if (direct) return basket;
       if (JSON.stringify(basket.cart) !== JSON.stringify(data.items)) throw Error("Сагс өөрчлөгдсөн байна. Дахин шалгана уу.");
       return {...basket,preparing:{token,items:data.items}};
     });
@@ -70,11 +76,13 @@ export async function placeCheckout(context:Context,data:Checkout,direct:string|
     // Refreshing or retrying the original history entry keeps its identity.
     const slot = direct ? context.storageKey + ":direct:v2:" + direct : undefined;
     const saved = slot ? readDirect(slot) : undefined;
-    const basket = snapshot ?? await edit(current => current);
+    const snapshot = direct ? undefined : basket;
     const overlaps = (lines:Checkout["items"]) => lines.some(line => data.items.some(item => sameVariant(item,line)));
-    const claims = attempts(basket).filter(a => {
+    // Demo and legacy claims may have only a hash after removal. Still test
+    // exact basket retries, even when there are no remaining lines to compare.
+    const claims = attempts(basket).map(a => {
       const original = basket.reservations?.find(r => r.token === a.token)?.original;
-      return overlaps(original?.items ?? a.items);
+      return {...a,overlap:overlaps(original?.items ?? a.items)};
     });
     // Only delivered orders can be archived. Check those only for retries.
     const orders = claims.length || saved
@@ -109,9 +117,12 @@ export async function placeCheckout(context:Context,data:Checkout,direct:string|
       if (hasOpenInvoice(prior)) throw new RequestError("earlier_order_open",prior.id);
     }
     for (const claim of claims) {
-      if (!claim.hash) continue;
+      if (!claim.hash || (direct && !claim.overlap)) continue;
       const prior = await findAttempt(api,uid,orders,claim.token,claim.hash);
-      if (prior && !open(prior)) {
+      if (!prior && claim.attemptedAt != null && checkedAt - claim.attemptedAt >= paymentWindow) {
+        // Both order lists succeeded and still show no matching purchase.
+        closed.add(claim.token);
+      } else if (prior && !open(prior)) {
         if (claim.items.length && isPaidPurchase(prior)) {
           remember(prior);
           throw new RequestError("earlier_order_paid",prior.id);
@@ -141,7 +152,7 @@ export async function placeCheckout(context:Context,data:Checkout,direct:string|
     }
 
     // Orders can lag a lost response. Allow an exact retry or unrelated items.
-    if (claims.some(a => a.hash && a.token !== key && !closed.has(a.token))) {
+    if (claims.some(a => a.hash && a.overlap && a.token !== key && !closed.has(a.token))) {
       throw new RequestError("basket_order_unresolved");
     }
 
@@ -153,10 +164,13 @@ export async function placeCheckout(context:Context,data:Checkout,direct:string|
       token:key,hash,reference:await checkoutReference(key),
       original:{items:body.items,couponIds:body.couponIds},
     };
+    // Start the retry window after consent, even if the dialog stayed open.
+    if (!active()) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
+    authorizeReplacement(api);
     if (snapshot || reservation) {
       await edit(latest => {
         let next = snapshot ? commitAttempt(latest,snapshot,key,hash) : latest;
-        if (snapshot) for (const old of closed) next = forgetAttempt(next,old);
+        for (const old of closed) next = forgetAttempt(next,old);
         if (!reservation || next.reservations?.some(r => r.token === key)) return next;
         return {...next,reservations:[...(next.reservations ?? []),reservation]};
       });
@@ -164,7 +178,6 @@ export async function placeCheckout(context:Context,data:Checkout,direct:string|
     if (!active()) throw Error("Нэвтрэлт өөрчлөгдсөн байна");
     let submitted = false;
     try {
-      authorizeReplacement(api);
       checkPrice();
       if (slot) sessionStorage.setItem(slot,JSON.stringify({token:key,hash}));
       const order = await api.checkout(body,key,uid,() => { submitted = true; });
