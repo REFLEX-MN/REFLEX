@@ -1,3 +1,22 @@
+import { assertRateLimit } from "./lib/rate-limit";
+import {
+    assertFreshSupplierStock,
+    verifyMarketObservation,
+    marketObservationCurrent,
+    importMarketProduct,
+    MarketImportSchema,
+    refreshBeforePublication,
+    directSourceIds,
+    scheduledSourceIds,
+    setSupplierSync,
+    SupplierInventorySchema,
+    syncSupplierProduct,
+    type SupplierProduct,
+} from "./lib/markets/import";
+import { LeadBatch } from "./lib/markets/offer";
+import { saveLeads } from "./lib/markets/leads";
+import { Feed, Search, search, ingest, getEntry, indexPhotos, enabled as requireCatalog } from "./lib/markets/catalog";
+import { listingIdentity } from "./lib/markets/links";
 import {
     AdminAllowlistEntrySchema,
     AdminAllowlistListResponseSchema,
@@ -139,7 +158,7 @@ import {
 } from "./lib/coupons";
 import { canRecordSales, manualSaleRef, manualSaleTotal, mapManualSale } from "./lib/manual-sales";
 import { syncSalesSheet } from "./lib/sales-sheet";
-import { IMAGE_CDN_WIDTHS, imageCdnUrl, type ImageCdnWidth } from "./lib/image-cdn";
+import { buildFirebaseMediaDownloadUrl, IMAGE_CDN_WIDTHS, imageCdnUrl, type ImageCdnWidth } from "./lib/image-cdn";
 import { completeWebhookFingerprint, failWebhookFingerprint, reserveWebhookFingerprint, withIdempotency } from "./lib/idempotency";
 import {
     buildBoxfoxHandoffCode,
@@ -2033,6 +2052,13 @@ async function ensureViewerProfile(viewer: {
     return userRef.get();
 }
 
+const AdminCatalogProductSchema = CatalogProductSchema.extend({ isSupplierManaged: z.boolean().optional() });
+
+function adminCatalogProduct(doc: FirebaseFirestore.QueryDocumentSnapshot) {
+    const product = mapProduct(doc.id, doc.data());
+    return doc.get("preorderInventory") ? { ...product, isSupplierManaged: true } : product;
+}
+
 async function listAdminProducts(limit?: number) {
     const normalizedLimit = limit == null
         ? undefined
@@ -2044,12 +2070,12 @@ async function listAdminProducts(limit?: number) {
             .limit(normalizedLimit)
             .get();
         if (snapshot.size >= normalizedLimit) {
-            return sortProductsForAdminList(snapshot.docs.map((doc) => mapProduct(doc.id, doc.data() || {})));
+            return sortProductsForAdminList(snapshot.docs.map(adminCatalogProduct));
         }
     }
 
     const snapshot = await db.collection(COLLECTIONS.products).get();
-    const products = sortProductsForAdminList(snapshot.docs.map((doc) => mapProduct(doc.id, doc.data() || {})));
+    const products = sortProductsForAdminList(snapshot.docs.map(adminCatalogProduct));
     return normalizedLimit == null
         ? products
         : products.slice(0, normalizedLimit);
@@ -2119,15 +2145,6 @@ function buildLocalMediaUploadUrl(request: { headers: Record<string, unknown>; p
         contentType,
     });
     return `${baseUrl}/v1/admin/media/upload?${params.toString()}`;
-}
-
-function buildFirebaseMediaDownloadUrl(bucketName: string, objectPath: string, downloadToken: string) {
-    const encodedObjectPath = encodeURIComponent(objectPath);
-    const params = new URLSearchParams({
-        alt: "media",
-        token: downloadToken,
-    });
-    return `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodedObjectPath}?${params.toString()}`;
 }
 
 const PRODUCT_THUMBNAIL_MAX_DIMENSION = 720;
@@ -3189,6 +3206,7 @@ async function resolveCheckoutProducts(
         if (asString(product.status, "draft") !== "active") {
             badRequest("product_inactive", `Product ${item.productId} is not active`);
         }
+        assertFreshSupplierStock(product);
         const sizes = Array.isArray(product.sizes) ? product.sizes.map((entry) => asString(entry)) : [];
         if (sizes.length > 0 && !sizes.includes(item.size)) {
             badRequest("product_size_invalid", `Product ${item.productId} does not support size ${item.size}`);
@@ -3218,6 +3236,7 @@ async function resolveCheckoutProducts(
             // Snapshot at purchase time: the timeline's waiting stage keeps
             // working even if the product is later switched back to normal.
             preorder: mapProductPreorder(product.preorder) != null,
+            ...(product.preorderInventory ? { managedPreorder: true } : {}),
         };
     });
 }
@@ -4154,6 +4173,7 @@ function orderInventoryItems(rawItems: unknown) {
             productId: asString(entry.productId),
             size: asString(entry.size),
             quantity: asNumber(entry.quantity, 1),
+            unitPrice: asNumber(entry.unitPrice),
         }))
         .filter((entry) => entry.productId && entry.size && entry.quantity > 0);
 }
@@ -4174,7 +4194,7 @@ function hasReservedInventory(orderData: Record<string, unknown>) {
 async function adjustOrderInventory(
     transaction: FirebaseFirestore.Transaction,
     rawItems: unknown,
-    mode: "reserve" | "release",
+    mode: "reserve" | "release" | "received",
 ) {
     const items = orderInventoryItems(rawItems);
     if (items.length === 0) {
@@ -4186,9 +4206,11 @@ async function adjustOrderInventory(
     const productSnapshots = await Promise.all(productRefs.map((ref) => transaction.get(ref)));
     const productSnapshotsById = new Map(productSnapshots.map((snapshot) => [snapshot.id, snapshot]));
     const stockUpdatesByProductId = new Map<string, Record<string, number>>();
+    const suppliers = new Map<string, z.infer<typeof SupplierInventorySchema>>();
 
     for (const item of items) {
         const productSnapshot = productSnapshotsById.get(item.productId);
+        if (mode === "received" && !productSnapshot?.get("preorderInventory")) continue;
         if (!productSnapshot?.exists) {
             // Staff deleted the product: there is no stock to give back, and
             // failing here would block the order from ever being closed.
@@ -4212,12 +4234,44 @@ async function adjustOrderInventory(
         nextStock[item.size] = mode === "reserve"
             ? availableStock - item.quantity
             : availableStock + item.quantity;
+        const supplier = productSnapshot.get("preorderInventory");
+        if (supplier) {
+            if (mode === "reserve") {
+                const current = productSnapshot.data() || {};
+                assertFreshSupplierStock(current);
+                if (!suppliers.has(item.productId)) await verifyMarketObservation(transaction, item.productId, supplier.syncedAt);
+                if (current.status !== "active" || item.unitPrice !== chooseUnitPrice(current)) {
+                    conflict("supplier_product_changed", "Refresh your cart before paying");
+                }
+            }
+            const state = suppliers.get(item.productId) ?? SupplierInventorySchema.parse(supplier);
+            // A changed or expired observation cannot replenish stock. Clear
+            // all sizes on the first line and still settle every reservation.
+            if (mode !== "reserve" && !suppliers.has(item.productId)
+                && !await marketObservationCurrent(transaction, item.productId, state.syncedAt)) {
+                for (const size of Object.keys(state.available)) {
+                    state.available[size] = 0;
+                    nextStock[size] = 0;
+                }
+            }
+            const reserved = state.reserved[item.size] ?? 0;
+            state.reserved[item.size] = Math.max(0, reserved + (mode === "reserve" ? item.quantity : -item.quantity));
+            if (mode === "received") {
+                // A received unit no longer needs a supplier hold. The next
+                // supplier refresh can replenish it, never this transition.
+                state.available[item.size] = Math.max(0, (state.available[item.size] ?? 0) - item.quantity);
+            }
+            // A cancellation after a supplier stock drop must not recreate unavailable stock.
+            nextStock[item.size] = Math.max(0, (state.available[item.size] ?? 0) - state.reserved[item.size]);
+            suppliers.set(item.productId, state);
+        }
         stockUpdatesByProductId.set(item.productId, nextStock);
     }
 
     for (const [productId, stock] of stockUpdatesByProductId) {
         transaction.set(db.collection(COLLECTIONS.products).doc(productId), {
             stock,
+            ...(suppliers.has(productId) ? { preorderInventory: suppliers.get(productId) } : {}),
             updatedAt: serverTimestamp(),
         }, { merge: true });
     }
@@ -4274,8 +4328,10 @@ async function decrementOrderInventory(
 
 async function incrementOrderInventory(
     transaction: FirebaseFirestore.Transaction,
-    rawItems: unknown,
+    order: Record<string, unknown>,
 ) {
+    const rawItems = order.marketStockSettled && Array.isArray(order.items)
+        ? order.items.filter(item => !item.managedPreorder) : order.items;
     return adjustOrderInventory(transaction, rawItems, "release");
 }
 
@@ -4468,7 +4524,7 @@ async function finalizePaidOrder(
         if (shouldFulfillPaidOrder && !hasReservedInventory(orderData)) {
             inventoryAdjusted = await decrementOrderInventory(transaction, orderData.items);
         } else if (!shouldFulfillPaidOrder && hasReservedInventory(orderData)) {
-            inventoryAdjusted = await incrementOrderInventory(transaction, orderData.items);
+            inventoryAdjusted = await incrementOrderInventory(transaction, orderData);
         }
         if (shouldFulfillPaidOrder) {
             coupons.markUsed();
@@ -4616,7 +4672,7 @@ async function expireUnpaidOrder(orderId: string, closedInvoiceId?: string) {
         const coupons = await prepareOrderCouponSettlement(transaction, orderId, orderData);
         let didAdjustInventory = false;
         if (hasReservedInventory(orderData)) {
-            didAdjustInventory = await incrementOrderInventory(transaction, orderData.items);
+            didAdjustInventory = await incrementOrderInventory(transaction, orderData);
             releasedItems = orderData.items;
         }
         coupons.release();
@@ -4956,7 +5012,7 @@ async function cancelOrderDelivery(
             updatedAt: serverTimestamp(),
         };
         const release = !uncertain && data.status === "cancelled" && hasReservedInventory(data) && !hasDispatchedInventory(data);
-        const releasedItems = release && await incrementOrderInventory(transaction, data.items) ? data.items : null;
+        const releasedItems = release && await incrementOrderInventory(transaction, data) ? data.items : null;
         transaction.set(jobRef, {
             ...cancelledJob,
             ...(deletedId ? { callbackOnly: false } : {}),
@@ -5031,7 +5087,7 @@ async function confirmOrderRefund(orderId: string, requestedStatus: Order["statu
         // cancelOrderDelivery keeps stock held until cancellation is confirmed.
         const releaseNow = nextStatus === "cancelled" && !goodsDispatched && !needsBoxfoxCancellation(orderData);
         if (releaseNow && hasReservedInventory(orderData)) {
-            if (await incrementOrderInventory(transaction, orderData.items)) {
+            if (await incrementOrderInventory(transaction, orderData)) {
                 releasedItems = orderData.items;
             }
         }
@@ -6761,13 +6817,77 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
         );
     });
 
+    app.post("/v1/admin/markets/search", {
+        schema: { tags: ["Admin"], body: Search },
+    }, async request => {
+        const viewer = requireRole(request, CATALOG_ROLES);
+        assertRateLimit("market-search", viewer.uid, { max: 12, windowMs: 60_000 });
+        return search(Search.parse(request.body));
+    });
+
+    app.post("/v1/admin/markets/detail", {
+        schema: { tags: ["Admin"], body: z.object({ link: z.string().max(2048) }) },
+    }, async request => {
+        const viewer = requireRole(request, CATALOG_ROLES);
+        assertRateLimit("market-detail", viewer.uid, { max: 60, windowMs: 60_000 });
+        const { key } = listingIdentity((request.body as { link: string }).link);
+        const { actorUid, tokens, ...entry } = await getEntry(key);
+        return entry;
+    });
+
+    app.post("/v1/admin/markets/leads", {
+        schema: { tags: ["Admin"], body: LeadBatch },
+    }, async request => {
+        const viewer = requireRole(request, CATALOG_ROLES);
+        requireCatalog();
+        return withAdminIdempotency(request, viewer.uid, "admin:markets:leads", async () => {
+            assertRateLimit("market-leads", viewer.uid, { max: 12, windowMs: 60_000 });
+            return saveLeads(LeadBatch.parse(request.body), viewer.uid);
+        });
+    });
+
+    app.post("/v1/admin/markets/feed", {
+        schema: { tags: ["Admin"], body: Feed },
+    }, async request => {
+        const viewer = requireRole(request, ["admin"]);
+        return withAdminIdempotency(request, viewer.uid, "admin:markets:feed", async () => {
+            assertRateLimit("market-feed", viewer.uid, { max: 20, windowMs: 60_000 });
+            return ingest(Feed.parse(request.body).offers, viewer.uid);
+        });
+    });
+
+    app.post("/v1/admin/markets/index-images", {
+        schema: { tags: ["Admin"], body: z.object({}) },
+    }, async request => {
+        const viewer = requireRole(request, ["admin"]);
+        return withAdminIdempotency(request, viewer.uid, "admin:markets:index", async () => {
+            assertRateLimit("market-index", viewer.uid, { max: 4, windowMs: 60_000 });
+            return indexPhotos();
+        });
+    });
+
+    app.post("/v1/admin/markets/import", {
+        schema: { tags: ["Admin"], body: MarketImportSchema, response: { 200: AdminCatalogProductSchema } },
+    }, async request => {
+        const viewer = requireRole(request, CATALOG_ROLES);
+        const body = MarketImportSchema.parse(request.body);
+        return withAdminIdempotency(request, viewer.uid, "admin:markets:import", async () => {
+            assertRateLimit("market-import", viewer.uid, { max: 20, windowMs: 60_000 });
+            const product = await importMarketProduct(body, viewer.uid);
+            invalidateAdminDashboardCache();
+            await writeAuditLog({ actorUid: viewer.uid, actorRole: viewer.role, action: "market_imported",
+                targetType: "product", targetId: product.id });
+            return product;
+        });
+    });
+
     app.get("/v1/admin/products", {
         schema: {
             tags: ["Admin"],
             querystring: AdminCollectionListQuerySchema,
             response: {
-                // Catalog DTO so admins read back preorder/rating/video fields.
-                200: z.array(CatalogProductSchema),
+                // Supplier management is visible only to staff.
+                200: z.array(AdminCatalogProductSchema),
             },
         },
     }, async (request) => {
@@ -6825,6 +6945,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
             await assertPrimaryImageUniqueness(productId, body);
             const ref = db.collection(COLLECTIONS.products).doc(productId);
             const { expectedStock, expectedUpdatedAt, ...mutation } = body;
+            if (mutation.status === "active" && mutation.preorder) await refreshBeforePublication(productId);
             // Indexing, restock notices or audit logging can fail after stock commits.
             // Persist the receipt atomically so replaying the operation never reapplies its delta.
             const receipt = db.collection(COLLECTIONS.opsState).doc("product_edit_" + operationId);
@@ -6842,6 +6963,21 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                     };
                 }
                 checkEditorVersion(expectedUpdatedAt, previousSnapshot);
+                if (previousSnapshot.get("preorderInventory")) {
+                    if (!mutation.preorder || !isDeepStrictEqual(mutation.colors, previousSnapshot.get("colors")) || mutation.salePrice != null
+                        || mutation.price !== previousSnapshot.get("price")
+                        || !isDeepStrictEqual(mutation.sizes, previousSnapshot.get("sizes"))
+                        || !isDeepStrictEqual(mutation.stock, expectedStock ?? previousStock)) {
+                        conflict("supplier_managed_product", "Keep the preorder, synced price, variants and stock");
+                    }
+                    if (mutation.status === "active") {
+                        assertFreshSupplierStock(previousSnapshot.data() || {});
+                        await verifyMarketObservation(transaction, productId, previousSnapshot.get("preorderInventory.syncedAt"));
+                    }
+                    if (mutation.status !== previousSnapshot.get("status")) {
+                        setSupplierSync(transaction, productId, mutation.status === "active");
+                    }
+                }
                 // Admin builds before 2.0 send no expectedStock; they keep the
                 // old last-write-wins save so live phones can still edit stock.
                 // With expectedStock, a metadata-only save keeps live stock and
@@ -6900,6 +7036,9 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 return { ok: true as const };
             }
 
+            if (snapshot.get("preorderInventory")) {
+                conflict("supplier_product_linked", "Archive imported products to keep their purchase history");
+            }
             const storageObjectsDeleted = await deleteStorageBackedMediaUrls(
                 [
                     ...extractImageUrls(snapshot.get("images")),
@@ -7216,6 +7355,7 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                         notFound(`Product ${item.productId} was not found`);
                     }
                     const data = product.data() || {};
+                    if (data.preorderInventory) badRequest("supplier_managed_product", "Use the preorder flow for imported products");
                     const colors = Array.isArray(data.colors) ? data.colors.map((color) => asString(color)) : [];
                     if (item.color && colors.length > 0 && !colors.includes(item.color)) {
                         badRequest("manual_sale_unknown_color", `Product ${item.productId} has no color ${item.color}`);
@@ -8197,10 +8337,15 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
                 const coupons = await prepareOrderCouponSettlement(transaction, orderId, orderData);
                 let releasedItems: unknown = null;
                 if (body.status === "cancelled" && !needsBoxfoxCancellation(orderData) && hasReservedInventory(orderData)) {
-                    if (await incrementOrderInventory(transaction, orderData.items)) {
+                    if (await incrementOrderInventory(transaction, orderData)) {
                         releasedItems = orderData.items;
                     }
                     orderUpdate.inventoryReserved = false;
+                }
+                if (!orderData.marketStockSettled && ["processing", "shipped", "delivered"].includes(body.status)
+                    && Array.isArray(orderData.items) && orderData.items.some(item => item.managedPreorder)) {
+                    await adjustOrderInventory(transaction, orderData.items.filter(item => item.managedPreorder), "received");
+                    orderUpdate.marketStockSettled = true;
                 }
                 // A paid order keeps its used coupon; an unpaid one gives it back.
                 if (body.status === "cancelled" && nextPaymentStatus !== "paid") {
@@ -8636,9 +8781,18 @@ export async function registerRoutes(app: FastifyInstance, options: { skipBootst
             let deleted = 0;
             let storageObjectsDeleted = 0;
 
-            for (const productId of body.productIds) {
+            // Preflight every candidate before removing any files or records.
+            const candidates = [];
+            for (const productId of new Set(body.productIds)) {
+                const snapshot = await db.collection(COLLECTIONS.products).doc(productId).get();
+                if (snapshot.exists && snapshot.get("preorderInventory")) {
+                    conflict("supplier_product_linked", "Archive imported products to preserve their inventory history");
+                }
+                candidates.push(snapshot);
+            }
+            for (const snapshot of candidates) {
+                const productId = snapshot.id;
                 const ref = db.collection(COLLECTIONS.products).doc(productId);
-                const snapshot = await ref.get();
                 if (!snapshot.exists) {
                     continue;
                 }
@@ -9163,6 +9317,30 @@ export async function endExpiredSales(now = new Date()) {
 export async function refreshCatalogHomeSnapshot() {
     invalidateCatalogCache();
     await buildAndPersistCatalogHomePayload();
+}
+
+async function refreshSupplierProduct(id: string, listings?: Map<string, Promise<SupplierProduct>>) {
+    const { product, previousStock } = await syncSupplierProduct(id, listings);
+    if (product.status === "active") {
+        await invalidateCatalogContent();
+        if (previousStock) await triggerStockAlertsForRestock(product, restockedSizes(previousStock, product.stock));
+        await upsertAlgoliaProduct(product);
+    }
+    return product;
+}
+
+export async function syncMarketCatalog(marketKey?: string) {
+    const ids = marketKey ? await directSourceIds(marketKey) : await scheduledSourceIds();
+    const listings = new Map<string, Promise<SupplierProduct>>();
+    for (let i = 0; i < ids.length; i += 4) {
+        await Promise.all(ids.slice(i, i + 4).map(async (id) => {
+            try {
+                await refreshSupplierProduct(id, listings);
+            } catch (error) {
+                logger.warn("markets.sync_failed", { id, code: error instanceof HttpError ? error.code : "unknown" });
+            }
+        }));
+    }
 }
 
 export async function syncBoxfoxMetadataJob() {

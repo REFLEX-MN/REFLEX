@@ -36,6 +36,53 @@ public struct BackendAdminSessionResponse: Decodable, Sendable {
     }
 }
 
+public struct MarketSearchResponse: Decodable, Sendable {
+    public struct Offer: Decodable, Sendable {
+        public let market, link, localized, seller, status, currency: String
+        public let image: String
+        public let priceMinor, minimum, stock, changeMinor: Int
+        public let similarity, salesChange: Int?
+    }
+    public struct Lead: Codable, Sendable {
+        public let title, link: String
+        public let image: String?
+        public let market: String?
+    }
+    public struct Source: Decodable, Sendable {
+        public let market, status: String
+        public let leads: [Lead]
+    }
+    public let results: [Offer]
+    public let publicSearch: [Source]
+    public let savedLeads: [Lead]?
+    public let truncated, publicEnabled: Bool
+}
+
+private struct CaptureBatch: Codable, Sendable {
+    struct Item: Codable, Sendable {
+        let title, link: String
+        let image: String?
+    }
+    let leads: [Item]
+}
+
+private struct MarketFeed: Codable, Sendable {
+    struct Offer: Codable, Sendable {
+        struct Variant: Codable, Sendable {
+            let skuId, label: String
+            let priceMinor, stock: Int
+        }
+        let link, title, seller, currency: String
+        let description, category: String?
+        let minimum, observedAt: Int
+        let sold: Int?
+        let rating: Double?
+        let images: [String]
+        let variants: [Variant]
+    }
+    let offers: [Offer]
+}
+
 /// Admin service for product, category, and campaign management
 @Observable
 public final class AdminService {
@@ -51,6 +98,65 @@ public final class AdminService {
     }
 
     // MARK: - Product Management
+
+    public func searchMarkets(query: String, market: String?, sort: String, image: String?, live: Bool) async throws -> MarketSearchResponse {
+        struct Search: Encodable, Sendable {
+            let q: String
+            let markets: [String]?
+            let sort: String
+            let image: String?
+            let live: Bool
+        }
+        return try await apiClient.request(
+            "/v1/admin/markets/search", method: .post,
+            body: Search(q: query, markets: market.map { [$0] }, sort: sort, image: image, live: live),
+            requiresAuth: true, requiresAppCheck: true, idempotencyKey: nil, queryItems: nil
+        )
+    }
+
+    public func saveMarketLeads(_ leads: [MarketSearchResponse.Lead]) async throws -> (updated: Int, skipped: Int) {
+        let batch = CaptureBatch(leads: leads.map { .init(title: $0.title, link: $0.link, image: $0.image) })
+        return try await uploadBatch(batch, path: "leads")
+    }
+
+    public func uploadMarketFeed(_ data: Data) async throws -> (updated: Int, skipped: Int) {
+        let decoder = JSONDecoder()
+        if let batch = try? decoder.decode(CaptureBatch.self, from: data) {
+            return try await uploadBatch(batch, path: "leads")
+        }
+        return try await uploadBatch(decoder.decode(MarketFeed.self, from: data), path: "feed")
+    }
+
+    private func uploadBatch(_ body: any Encodable & Sendable, path: String) async throws -> (updated: Int, skipped: Int) {
+        struct Result: Decodable, Sendable { let updated, skipped: Int }
+        let result: Result = try await apiClient.request(
+            "/v1/admin/markets/\(path)", method: .post, body: body, requiresAuth: true,
+            requiresAppCheck: true, idempotencyKey: UUID().uuidString, queryItems: nil
+        )
+        return (result.updated, result.skipped)
+    }
+
+    public func importSupplierProduct(
+        link: String, cargoMnt: Int, markupMnt: Int, etaMinDays: Int, etaMaxDays: Int
+    ) async throws -> AdminProduct {
+        struct ImportRequest: Encodable, Sendable {
+            let link: String
+            let cargoMnt: Int
+            let markupMnt: Int
+            let preorder: ProductPreorder
+        }
+
+        let product: BackendProductDTO = try await apiClient.request(
+            "/v1/admin/markets/import", method: .post,
+            body: ImportRequest(
+                link: link, cargoMnt: cargoMnt, markupMnt: markupMnt,
+                preorder: ProductPreorder(etaMinDays: etaMinDays, etaMaxDays: etaMaxDays)
+            ),
+            requiresAuth: true, requiresAppCheck: true,
+            idempotencyKey: UUID().uuidString, queryItems: nil
+        )
+        return AdminProduct(dto: product)
+    }
 
     /// Create a new product
     public func createProduct(_ input: ProductInput) async throws -> String {
@@ -1569,6 +1675,7 @@ public struct ProductVideoInput: Equatable, Sendable {
 // MARK: - Admin Product Model (includes stock & active status)
 
 public struct AdminProduct: Identifiable {
+    public let isSupplierManaged: Bool
     public let id: String
     public let name: String
     public let description: String
@@ -1591,6 +1698,7 @@ public struct AdminProduct: Identifiable {
     public let preorder: ProductPreorder?
 
     fileprivate init(dto: BackendProductDTO) {
+        self.isSupplierManaged = dto.isSupplierManaged
         self.id = dto.id
         self.name = dto.name
         self.description = dto.description
@@ -1622,6 +1730,7 @@ public struct AdminProduct: Identifiable {
     }
 
     public init(id: String, data: [String: Any]) {
+        self.isSupplierManaged = data["isSupplierManaged"] as? Bool ?? false
         self.id = id
         self.name = data["name"] as? String ?? ""
         self.description = data["description"] as? String ?? ""
@@ -2792,6 +2901,7 @@ private struct BackendProductImageDTO: Decodable, Sendable {
 }
 
 private struct BackendProductDTO: Decodable, Sendable {
+    let isSupplierManaged: Bool
     let id: String
     let name: String
     let description: String
@@ -2813,6 +2923,7 @@ private struct BackendProductDTO: Decodable, Sendable {
     let updatedAt: Date
 
     private enum CodingKeys: String, CodingKey {
+        case isSupplierManaged
         case id
         case name
         case description
@@ -2843,6 +2954,7 @@ private struct BackendProductDTO: Decodable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
+        isSupplierManaged = try container.decodeIfPresent(Bool.self, forKey: .isSupplierManaged) ?? false
         id = try container.decode(String.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
         description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""

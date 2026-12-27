@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>REFLEX · Catalog capture</title>
+<style>
+*{box-sizing:border-box} body{margin:0;width:405px;background:#f6f6f3;color:#19221f;font:13px/1.45 system-ui}
+main,footer,header{padding:14px 18px}header,footer,.line{display:flex;align-items:center;gap:8px}header{background:#152621;color:white;justify-content:space-between}
+h1{font-size:14px;margin:0;letter-spacing:2px}small,#market{color:#a7dfba}
+label{display:block;font-weight:550;flex:1;margin-bottom:8px}
+input,select,textarea,button{width:100%;font:inherit;border:1px solid #ccd4ce;background:white;border-radius:7px;padding:8px;margin-top:4px;color:inherit}
+li{margin:4px 0}ol{padding-left:20px}textarea{resize:vertical}button{cursor:pointer;font-weight:600}button.primary{background:#174d38;color:white;border-color:#174d38}
+button:disabled{opacity:.45;cursor:auto}input[type=checkbox]{width:auto;margin-right:6px}
+p{margin:0 0 10px;color:#4a6256}#message{color:#963f23;font-weight:550}footer{border-top:1px solid #d2dbd6;padding-top:8px}
+#remove{width:auto}#saved{margin:0 18px 12px;max-height:90px;overflow:auto}#variants .line input{min-width:0}#variants button{width:30px}
+[hidden]{display:none!important}#cards{max-height:270px;overflow:auto}#cards label{display:flex;align-items:flex-start;gap:5px;padding:7px;border-bottom:1px solid #ccd4ce;margin:0;overflow-wrap:anywhere}
+#cards input{flex:none}#cards span{flex:1}#cards a{color:#174d38;text-decoration:none}#cards label:has(:checked){background:#e1efe7}
+#selected{margin:6px 0}#leadActions{margin:0 18px 12px}#leadActions[hidden]{display:none}#clearLeads{width:auto}
+</style>
+<header><h1>REFLEX</h1><span id="market">Catalog capture</span></header>
+<main>
+<p id="message" role="status"></p>
+<section id="review" hidden>
+<p>Review the listings loaded on this page. Saving links never creates stock or publishes products.</p>
+<div class="line"><button id="all">Select all</button><button id="none">Deselect all</button></div>
+<div id="cards"></div>
+<button id="selected" class="primary" disabled>Save selected links</button>
+</section>
+<form id="editor" hidden>
+<label>Title<input id="title" required maxlength="300"></label>
+<label>Seller ID or shop name<input id="seller" required maxlength="120"></label>
+<label>Approved photo URLs, one per line<textarea id="photos" rows="2" required></textarea></label>
+<div class="line"><label>Currency<select id="currency" required><option value="">Select</option><option>CNY</option><option>USD</option></select></label>
+<label>Minimum units<input id="minimum" required type="number" min="1" step="1"></label></div>
+<b>Variants</b>
+<p>Enter SKU, label (e.g. 黑色 / M or Black / ONE), unit price and stock. Use the actual single-unit price for retail listings.</p>
+<div id="variants"></div>
+<button type="button" id="add">+ Add variant</button>
+<label><input type="checkbox" required id="confirm">I verified these prices and quantities now and have permission to use the data and photos.</label>
+<button class="primary">Save listing locally</button>
+</form>
+</main>
+<div class="line" id="leadActions" hidden><button class="primary" id="exportLeads">Export saved links</button><button id="clearLeads">Clear links</button></div>
+<footer id="offerActions"><button id="export">Export JSON</button><button id="remove">Clear saved</button></footer>
+<ol id="saved"></ol>
+<script src="capture.js"></script>
+</html>

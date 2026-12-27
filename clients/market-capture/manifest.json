@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "REFLEX Catalog Capture",
+  "description": "Review visible marketplace listings and export selected links or verified seller offers to REFLEX Admin.",
+  "version": "1.1.0",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "action": { "default_popup": "capture.html" }
+}

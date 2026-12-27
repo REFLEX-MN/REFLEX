@@ -3,6 +3,40 @@ import REFLEXCore
 @testable import REFLEXAdmin
 
 final class AdminDraftsTests: XCTestCase {
+    func testMarketSearchKeepsVerificationSeparateFromImportedInventory() throws {
+        let payload = #"""
+        {
+          "results": [],
+          "savedLeads": [{"market":"tmall","title":"Hoodie","link":"https://detail.tmall.com/item.htm?id=1"}],
+          "publicSearch": [{"market":"tmall","status":"verification_required","leads":[]}],
+          "truncated":false, "publicEnabled":true
+        }
+        """#
+        let response = try JSONDecoder().decode(MarketSearchResponse.self, from: Data(payload.utf8))
+        XCTAssertTrue(response.results.isEmpty)
+        XCTAssertEqual(response.savedLeads?.first?.title, "Hoodie")
+        XCTAssertEqual(response.publicSearch.first?.status, "verification_required")
+    }
+
+    func testImportedDraftPreservesSellerOptionsAndPreorderOnEdit() {
+        let product = AdminProduct(id: "market-product", data: [
+            "name": "Hoodie", "price": 12000.0, "colors": ["Black"], "status": "draft",
+            "isSupplierManaged": true, "sizes": ["M", "L"], "stock": ["M": 2, "L": 1],
+            "preorder": ["etaMinDays": 7, "etaMaxDays": 14],
+        ])
+        XCTAssertTrue(product.isSupplierManaged)
+        XCTAssertFalse(makeAdminProduct().isSupplierManaged)
+        var draft = ProductDraft(product: product)
+        draft.name = "Black hoodie"
+        let input = draft.makeInput()
+        XCTAssertEqual(input.stock, product.stock)
+        XCTAssertEqual(input.expectedStock, product.stock)
+        XCTAssertEqual(input.sizes.map(\.rawValue), product.sizes)
+        XCTAssertEqual(input.colors, product.colors)
+        XCTAssertEqual(input.preorder?.etaMaxDays, 14)
+        XCTAssertEqual(input.price, 12000)
+    }
+
     func testProductDraftPreservesUnrepresentedStockAndRemovesOnlySelectedSizes() {
         let product = makeAdminProduct(sizes: ["M"], stock: ["M": 2, "L": 3])
         var draft = ProductDraft(product: product)
