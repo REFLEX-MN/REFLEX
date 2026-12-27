@@ -1,3 +1,8 @@
+import { onDocumentUpdated } from "firebase-functions/v2/firestore";
+import { defineSecret } from "firebase-functions/params";
+import { indexPhotos } from "./lib/markets/catalog";
+import { pullFeeds } from "./lib/markets/feeds";
+import { apiSecretNames } from "./lib/markets/market-apis";
 import { onRequest } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import * as logger from "firebase-functions/logger";
@@ -16,9 +21,16 @@ import {
     retryFailedBoxfoxDeliveries,
     syncBoxfoxDeliveryStatuses,
     syncBoxfoxMetadataJob,
+    syncMarketCatalog,
 } from "./routes";
 
 const secrets = Object.values(functionSecrets);
+const directCatalog = process.env.DIRECT_CATALOG_ENABLED === "true";
+const marketSecrets = directCatalog ? apiSecretNames().map(name => defineSecret(name)) : [];
+const taobaoSecrets = directCatalog && process.env.TAOBAO_GLOBAL_ENABLED === "true"
+    ? [defineSecret("TAOBAO_GLOBAL_JSON")] : [];
+const feedSecret = directCatalog && process.env.MARKET_FEEDS_ENABLED === "true"
+    ? defineSecret("MARKET_FEEDS_JSON") : undefined;
 let appPromise: ReturnType<typeof buildApp> | null = null;
 
 function projectId() {
@@ -43,7 +55,7 @@ function getAppPromise() {
 export const api = onRequest({
     region: REGION,
     cors: true,
-    secrets,
+    secrets: [...secrets, ...taobaoSecrets, ...marketSecrets],
     // Bumped from the default 256MiB: the catalog endpoints fan out across all
     // products, load each one's image metadata from Cloud Storage, and pull in
     // sharp for image processing. The default OOM-killed the function under
@@ -96,6 +108,37 @@ export const api = onRequest({
 // These jobs mostly wait on providers and Firestore. Fractional CPU needs
 // concurrency one. The API, image renderer and home builder keep a full CPU.
 const scheduledIo = { region: REGION, cpu: 0.25, concurrency: 1 } as const;
+
+// Indexing a photo also updates the private offer. Only a newer supplier
+// observation should refresh the associated storefront variants.
+export const refreshDirectOffer = onDocumentUpdated({
+    document: "marketOffers/{marketKey}", region: REGION, timeoutSeconds: 120, maxInstances: 4,
+    secrets: [functionSecrets.algoliaAppId, functionSecrets.algoliaAdminApiKey],
+}, async event => {
+    if (!directCatalog || !event.data || event.data.after.get("observedAt") <= event.data.before.get("observedAt")) return;
+    await syncMarketCatalog(event.params.marketKey);
+});
+
+export const refreshMarketCatalog = onSchedule(
+    {
+        ...scheduledIo, schedule: "every 15 minutes", timeoutSeconds: 300,
+        timeZone: "Asia/Ulaanbaatar",
+        secrets: [...(feedSecret ? [feedSecret] : []), functionSecrets.algoliaAppId, functionSecrets.algoliaAdminApiKey],
+    },
+    async () => {
+        if (!directCatalog) return;
+        await withJobLease("sync_markets", 6 * 60_000, async () => {
+            if (feedSecret) {
+                try {
+                    const reports = await pullFeeds(feedSecret.value());
+                    const failed = reports.filter(report => !report.ok).length;
+                    if (failed) logger.warn("markets.feed_failed", { failed });
+                } catch { logger.warn("markets.invalid_feed_configuration"); }
+            }
+            await Promise.all([syncMarketCatalog(), indexPhotos()]);
+        });
+    },
+);
 
 // Backup for missed QPay webhooks: the webhook and the app's own status
 // polling (which asks QPay) mark most payments. Every 5 minutes (was 1) to

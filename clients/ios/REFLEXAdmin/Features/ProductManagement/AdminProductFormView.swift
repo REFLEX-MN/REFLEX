@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import UniformTypeIdentifiers
 import UIKit
 import REFLEXCore
 
@@ -7,7 +8,12 @@ struct AdminProductFormView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AdminAppState.self) private var appState
 
-    let product: AdminProduct?
+    @State private var product: AdminProduct?
+    @State private var showImport = false
+    @State private var importLink = ""
+    @State private var cargoText = ""
+    @State private var markupText = ""
+    @State private var isImporting = false
     let onSave: (() -> Void)?
 
     @State private var store: ProductFormStore
@@ -16,7 +22,7 @@ struct AdminProductFormView: View {
     @State private var isShowingColorPicker = false
 
     init(product: AdminProduct?, onSave: (() -> Void)? = nil) {
-        self.product = product
+        _product = State(initialValue: product)
         self.onSave = onSave
         _store = State(initialValue: ProductFormStore(product: product))
     }
@@ -26,44 +32,27 @@ struct AdminProductFormView: View {
     }
 
     var body: some View {
-        @Bindable var store = store
-
         ZStack {
             Color.adminBackground
                 .ignoresSafeArea()
 
             ScrollView {
                 VStack(spacing: Spacing.lg) {
-                    basicInfoSection
-                    colorSection
-                    imageSection
-                    videoSection
-                    categorySection
-                    pricingSection
-                    sizesSection
-                    flagsSection
-                    preorderSection
-                    externalLinkSection
-
-                    if let errorMessage = store.errorMessage {
-                        Text(errorMessage)
-                            .font(.reflexBody(12))
-                            .foregroundColor(.adminRed)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    importToggle
+                    if showImport {
+                        importSection
+                    } else {
+                        productFields
                     }
-
-                    AdminPrimaryButton(
-                        title: isEditing ? "ХАДГАЛАХ" : "НЭМЭХ",
-                        action: { Task { await saveProduct() } },
-                        isLoading: store.isSaving,
-                        isDisabled: !store.draft.isValid
-                    )
+                    formActions
                 }
                 .padding(.horizontal, Spacing.screenPadding)
                 .padding(.vertical, Spacing.md)
                 .padding(.bottom, Spacing.xl)
             }
         }
+        .disabled(isImporting)
+        .interactiveDismissDisabled(isImporting)
         .navigationTitle(isEditing ? "Засах" : "Шинэ бүтээгдэхүүн")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -72,6 +61,7 @@ struct AdminProductFormView: View {
                     dismiss()
                 }
                 .foregroundColor(.adminTextPrimary)
+                .disabled(isImporting)
             }
         }
         .task {
@@ -88,6 +78,152 @@ struct AdminProductFormView: View {
                 AdminColorPickerSheet(store: store)
             }
         }
+    }
+
+    @ViewBuilder
+    private var importToggle: some View {
+        if !isEditing {
+            ToggleRow(title: "Нийлүүлэгчээс оруулах", isOn: $showImport)
+                .disabled(!showImport && !canStartImport)
+                .onChange(of: showImport) { _, _ in store.errorMessage = nil }
+        }
+    }
+
+    @ViewBuilder
+    private var productFields: some View {
+        basicInfoSection
+        if let product, product.isSupplierManaged {
+            supplierSummary(product)
+        } else {
+            colorSection
+        }
+        imageSection
+        videoSection
+        categorySection
+        if product?.isSupplierManaged != true {
+            pricingSection
+            sizesSection
+        }
+        flagsSection
+        preorderSection
+        externalLinkSection
+    }
+
+    @ViewBuilder
+    private var formActions: some View {
+        if let errorMessage = store.errorMessage {
+            Text(errorMessage)
+                .font(.reflexBody(12))
+                .foregroundColor(.adminRed)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+
+        if !showImport {
+            AdminPrimaryButton(
+                title: isEditing ? "ХАДГАЛАХ" : "НЭМЭХ",
+                action: { Task { await saveProduct() } },
+                isLoading: store.isSaving,
+                isDisabled: !store.draft.isValid
+            )
+        }
+    }
+
+    private var etaFields: some View {
+        HStack(spacing: Spacing.sm) {
+            AdminFormTextField(
+                placeholder: "Доод хоног",
+                text: binding(\.preorderMinDaysText),
+                icon: "calendar",
+                keyboardType: .numberPad
+            )
+
+            AdminFormTextField(
+                placeholder: "Дээд хоног",
+                text: binding(\.preorderMaxDaysText),
+                icon: "calendar",
+                keyboardType: .numberPad
+            )
+        }
+    }
+
+    // Keep an in-progress manual entry safe. Both modes use the same ETA fields.
+    private var canStartImport: Bool {
+        var empty = ProductDraft()
+        empty.preorderMinDaysText = store.draft.preorderMinDaysText
+        empty.preorderMaxDaysText = store.draft.preorderMaxDaysText
+        return selectedPhotos.isEmpty && selectedVideos.isEmpty && store.draft == empty
+    }
+
+    private var importAmounts: (cargo: Int, markup: Int)? {
+        guard let cargo = Int(cargoText), let markup = Int(markupText),
+              (0...100_000_000).contains(cargo), (0...100_000_000).contains(markup) else { return nil }
+        return (cargo, markup)
+    }
+
+    private var importSection: some View {
+        VStack(alignment: .leading, spacing: Spacing.md) {
+            MarketFinder(link: $importLink)
+            AdminFormTextField(placeholder: "Барааны бүтэн холбоос", text: $importLink, keyboardType: .URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            HStack(spacing: Spacing.sm) {
+                AdminFormTextField(placeholder: "Карго (₮)", text: $cargoText, keyboardType: .numberPad)
+                AdminFormTextField(placeholder: "Нэмэх дүн (₮)", text: $markupText, keyboardType: .numberPad)
+            }
+            etaFields
+            Text("Өнгө бүр тусдаа ноорог болно. Нийтлэхийн өмнө барааны мэдээллийг шалгаарай.")
+                .font(.reflexBody(14))
+                .foregroundColor(.adminTextSecondary)
+            AdminPrimaryButton(
+                title: "НООРОГ ҮҮСГЭХ",
+                action: { Task { await importProduct() } },
+                isLoading: isImporting,
+                isDisabled: importLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || importAmounts == nil || store.draft.preorderWindow == nil
+            )
+        }
+    }
+
+    private func importProduct() async {
+        guard !isImporting, let amounts = importAmounts, let eta = store.draft.preorderWindow else { return }
+        isImporting = true
+        store.errorMessage = nil
+        defer { isImporting = false }
+        do {
+            let imported = try await AdminService.shared.importSupplierProduct(
+                link: importLink.trimmingCharacters(in: .whitespacesAndNewlines),
+                cargoMnt: amounts.cargo, markupMnt: amounts.markup,
+                etaMinDays: eta.etaMinDays, etaMaxDays: eta.etaMaxDays
+            )
+            product = imported
+            store.draft = ProductDraft(product: imported)
+            showImport = false
+            // The server saved the drafts even if staff close without publishing.
+            onSave?()
+        } catch {
+            store.errorMessage = error.localizedDescription
+        }
+    }
+
+    private func supplierSummary(_ product: AdminProduct) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            AdminSectionLabel(title: "НИЙЛҮҮЛЭГЧ")
+            Text(([Decimal(product.price).formattedAsMoney] + product.colors).joined(separator: " · "))
+                .font(.reflexBody(17, weight: .medium))
+            ForEach(product.sizes, id: \.self) { size in
+                HStack {
+                    Text(size)
+                    Spacer()
+                    Text("\(product.stock[size] ?? 0) ш")
+                }
+                .font(.reflexBody(14))
+                AdminHairline()
+            }
+            Text("Үнэ болон үлдэгдэл автоматаар шинэчлэгдэнэ.")
+                .font(.reflexBody(14))
+                .foregroundColor(.adminTextSecondary)
+        }
+        .foregroundColor(.adminTextPrimary)
     }
 
     private var imageSection: some View {
@@ -396,7 +532,7 @@ struct AdminProductFormView: View {
         selectedColors: [String],
         onSelect: @escaping (String?) -> Void
     ) -> some View {
-        if !selectedColors.isEmpty {
+        if !selectedColors.isEmpty && product?.isSupplierManaged != true {
             Menu {
                 Button("Бүх өнгө") {
                     onSelect(nil)
@@ -556,30 +692,18 @@ struct AdminProductFormView: View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
             AdminSectionLabel(title: "УРЬДЧИЛСАН ЗАХИАЛГА")
 
-            VStack(spacing: 0) {
-                ToggleRow(title: "Урьдчилсан захиалга", isOn: binding(\.isPreorder))
+            if product?.isSupplierManaged != true {
+                VStack(spacing: 0) {
+                    ToggleRow(title: "Урьдчилсан захиалга", isOn: binding(\.isPreorder))
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: CornerRadius.medium)
+                        .fill(Color.adminSurface)
+                )
             }
-            .background(
-                RoundedRectangle(cornerRadius: CornerRadius.medium)
-                    .fill(Color.adminSurface)
-            )
 
             if store.draft.isPreorder {
-                HStack(spacing: Spacing.sm) {
-                    AdminFormTextField(
-                        placeholder: "Доод хоног",
-                        text: binding(\.preorderMinDaysText),
-                        icon: "calendar",
-                        keyboardType: .numberPad
-                    )
-
-                    AdminFormTextField(
-                        placeholder: "Дээд хоног",
-                        text: binding(\.preorderMaxDaysText),
-                        icon: "calendar",
-                        keyboardType: .numberPad
-                    )
-                }
+                etaFields
 
                 if let window = store.draft.preorderWindow {
                     Text("Төлбөр төлснөөс хойш \(window.etaText)т ирнэ гэж харагдана.")
@@ -1198,5 +1322,190 @@ struct ToggleRow: View {
     NavigationStack {
         AdminProductFormView(product: nil)
             .environment(AdminAppState())
+    }
+}
+
+private struct MarketFinder: View {
+    @Environment(AdminAppState.self) private var appState
+    @Binding var link: String
+    @State private var query = ""
+    @State private var market = ""
+    @State private var sort = "recent"
+    @State private var live = false
+    @State private var photo: PhotosPickerItem?
+    @State private var response: MarketSearchResponse?
+    @State private var pickingFile = false
+    @State private var busy = false
+    @State private var notice = ""
+    @State private var error = ""
+
+    private let markets = ["taobao", "tmall", "1688", "pinduoduo", "alibaba", "jd", "douyin", "aliexpress"]
+    private let statuses = ["ready": "Бэлэн", "sold_out": "Дууссан", "bulk": "Бөөний", "stale": "Хуучирсан"]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            AdminFormTextField(placeholder: "Нэр, түлхүүр үг эсвэл холбоос", text: $query)
+                .autocorrectionDisabled()
+            HStack {
+                Picker("Зах зээл", selection: $market) {
+                    Text("Бүгд").tag("")
+                    ForEach(markets, id: \.self) { Text($0.capitalized).tag($0) }
+                }
+                Picker("Эрэмбэ", selection: $sort) {
+                    Text("Шинэчлэлт").tag("recent")
+                    Text("Шинэ бараа").tag("new")
+                    Text("Борлуулалт").tag("sales")
+                    Text("Үнэлгээ").tag("rating")
+                    Text("Өсөлт").tag("trend")
+                }
+                Spacer()
+                PhotosPicker(selection: $photo, matching: .images) {
+                    Image(systemName: photo == nil ? "photo" : "photo.fill")
+                }.accessibilityLabel("Зургаар хайх")
+                if photo != nil {
+                    Button { photo = nil } label: { Image(systemName: "xmark.circle") }
+                        .accessibilityLabel("Зургийг хасах")
+                }
+            }
+            ToggleRow(title: "Нээлттэй сайтаас давхар хайх", isOn: $live)
+            if live {
+                Text("Хайлтын үгийг сонгосон сайтууд руу илгээнэ. Зургийг зөвхөн REFLEX дотор хайна.")
+                    .font(.footnote).foregroundColor(.adminTextSecondary)
+            }
+            AdminPrimaryButton(title: "ХАЙХ", action: { Task { await search() } }, isLoading: busy, isDisabled: busy)
+            Button(appState.currentUser?.role == .admin ? "Хайлтын үр дүн эсвэл нийлүүлэгчийн JSON оруулах" : "Хайлтын үр дүнгийн JSON оруулах") {
+                pickingFile = true
+            }
+            .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.json]) { result in
+                Task { await upload(result) }
+            }
+            if !notice.isEmpty { Text(notice).font(.footnote) }
+            if !error.isEmpty { Text(error).font(.footnote).foregroundColor(.adminRed) }
+            if let response { results(response) }
+        }
+        .disabled(busy)
+    }
+
+    @ViewBuilder
+    private func results(_ response: MarketSearchResponse) -> some View {
+        if response.results.isEmpty { Text("Нийлүүлэгчийн жагсаалтаас бараа олдсонгүй.").font(.footnote) }
+        if response.truncated { Text("Илэрц хязгаартай. Хайлтаа нарийвчилна уу.").font(.footnote) }
+        ForEach(response.results, id: \.link) { row in
+            Button {
+                link = row.link
+            } label: {
+                HStack(alignment: .top, spacing: Spacing.sm) {
+                    AsyncImage(url: URL(string: row.image)) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: { Color.secondary.opacity(0.1) }
+                    .frame(width: 58, height: 72).clipShape(RoundedRectangle(cornerRadius: 6))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(row.localized).lineLimit(2).font(.subheadline)
+                        Text("\(row.market.capitalized) · \(row.seller)").lineLimit(1)
+                        Text("\(row.currency) \(Double(row.priceMinor) / 100, specifier: "%.2f") · \(row.stock) ш · Мин. \(row.minimum)")
+                        Text(statuses[row.status] ?? row.status)
+                        if let score = row.similarity { Text("Зургийн төстэй байдал \(score)%") }
+                        if row.changeMinor != 0 {
+                            Text("Үнийн өөрчлөлт \(Double(row.changeMinor) / 100, specifier: "%+.2f") \(row.currency)")
+                        }
+                        if let change = row.salesChange { Text("Борлуулалтын өсөлт +\(change)") }
+                    }.font(.reflexBody(12))
+                    Spacer()
+                    if row.link == link { Image(systemName: "checkmark.circle.fill") }
+                }
+                .multilineTextAlignment(.leading)
+            }
+            .buttonStyle(.plain)
+            .disabled(row.status != "ready")
+            AdminHairline()
+        }
+        if let saved = response.savedLeads, !saved.isEmpty {
+            DisclosureGroup("Хадгалсан холбоосууд · \(saved.count)") {
+                Text("Үнэ, үлдэгдэл баталгаажаагүй.")
+                ForEach(saved, id: \.link) { lead in
+                    if let url = URL(string: lead.link) {
+                        Link("\(lead.market?.capitalized ?? "") · \(lead.title)", destination: url)
+                    }
+                }
+            }.font(.footnote)
+        }
+        if live && !response.publicEnabled { Text("Сайтын хайлт идэвхгүй байна.").font(.footnote) }
+        ForEach(response.publicSearch, id: \.market) { source in
+            DisclosureGroup("\(source.market.capitalized) · \(source.leads.count)") {
+                if source.leads.isEmpty {
+                    Text(sourceMessage(source.status))
+                } else {
+                    Text("Үнэ, үлдэгдлийг нийлүүлэгчээр баталгаажуулна уу.")
+                    Button("Бүх холбоосыг хадгалах") { Task { await save(source.leads) } }
+                    ForEach(source.leads, id: \.link) { lead in
+                        if let url = URL(string: lead.link) { Link(lead.title, destination: url) }
+                    }
+                }
+            }.font(.footnote)
+        }
+    }
+
+    private func sourceMessage(_ status: String) -> String {
+        switch status {
+        case "verification_required": return "Сайт баталгаажуулалт шаардаж байна."
+        case "login_required": return "Сайтад нэвтрэх шаардлагатай."
+        case "browser_required": return "Хөтчийн REFLEX өргөтгөлөөр илэрцээ хадгална уу."
+        case "rate_limited": return "Хайлтын хязгаарт хүрсэн. Дараа дахин оролдоно уу."
+        case "configuration_required": return "Энэ захын API холболтыг тохируулаагүй байна."
+        case "api_rejected", "access_denied": return "Хайлтын хүсэлтийг хүлээн авсангүй. API эрхээ шалгана уу."
+        case "no_usable_links": return "Илэрцээс хадгалах боломжтой барааны холбоос олдсонгүй."
+        case "invalid_response": return "Хайлтын хариуг уншиж чадсангүй."
+        case "no_public_results": return "Нээлттэй илэрц алга."
+        default: return "Сайтаас мэдээлэл авч чадсангүй."
+        }
+    }
+
+    private func save(_ leads: [MarketSearchResponse.Lead]) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        error = ""
+        notice = ""
+        do {
+            let counts = try await AdminService.shared.saveMarketLeads(leads)
+            notice = "Хадгалсан \(counts.updated) · Алгассан \(counts.skipped)"
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func search() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        error = ""
+        response = nil
+        do {
+            var encoded: String?
+            if let photo {
+                guard let data = try await photo.loadTransferable(type: Data.self),
+                      let image = UIImage(data: data),
+                      let preview = await image.byPreparingThumbnail(ofSize: CGSize(width: 512, height: 512)),
+                      let jpeg = preview.jpegData(compressionQuality: 0.8) else { throw CocoaError(.fileReadCorruptFile) }
+                encoded = jpeg.base64EncodedString()
+            }
+            response = try await AdminService.shared.searchMarkets(query: query, market: market.isEmpty ? nil : market,
+                sort: sort, image: encoded, live: live)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func upload(_ result: Result<URL, Error>) async {
+        busy = true
+        defer { busy = false }
+        notice = ""
+        error = ""
+        do {
+            let url = try result.get()
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            guard data.count <= 900_000 else { throw CocoaError(.fileReadTooLarge) }
+            let counts = try await AdminService.shared.uploadMarketFeed(data)
+            notice = "Шинэчилсэн \(counts.updated) · Алгассан \(counts.skipped)"
+            response = nil
+        } catch { self.error = error.localizedDescription }
     }
 }
