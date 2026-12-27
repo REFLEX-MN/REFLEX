@@ -234,6 +234,18 @@ it.runIf(local)("imports all eight markets without OneBound, searches, publishes
         await syncMarketCatalog();
         expect((await product.get()).get("preorderInventory.syncedAt")).toBe(now + 4);
         expect((await product.get()).get("stock.M")).toBe(0);
+        // A withdrawal can land between checkout and cancellation, before
+        // the async refresh. Releasing the final hold must not advertise stock.
+        await ok(post("feed", { offers: [{ ...unit, observedAt: now + 5 }] }, "admin"));
+        await syncMarketCatalog();
+        const last = await ok(pickup());
+        await alert.update({ status: "active" });
+        await ok(post("feed", { offers: [{ ...unit, observedAt: now + 6,
+            variants: [{ ...unit.variants[0], stock: 0 }] }] }, "admin"));
+        await ok(transition(last.id, "cancelled"));
+        expect((await product.get()).get("preorderInventory.reserved.M")).toBe(0);
+        expect((await product.get()).get("stock.M")).toBe(0);
+        expect((await alert.get()).get("status")).toBe("active");
         const stale = { ...first, link: marketLink("jd", "88888"), observedAt: now - 3600_000 };
         await ok(post("feed", { offers: [stale] }, "admin"));
         expect((await draftFor(stale.link)).statusCode).toBe(409);

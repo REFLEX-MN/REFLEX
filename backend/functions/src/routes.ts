@@ -2,6 +2,7 @@ import { assertRateLimit } from "./lib/rate-limit";
 import {
     assertFreshSupplierStock,
     verifyMarketObservation,
+    marketObservationCurrent,
     importMarketProduct,
     MarketImportSchema,
     refreshBeforePublication,
@@ -4244,6 +4245,15 @@ async function adjustOrderInventory(
                 }
             }
             const state = suppliers.get(item.productId) ?? SupplierInventorySchema.parse(supplier);
+            // A changed or expired observation cannot replenish stock. Clear
+            // all sizes on the first line and still settle every reservation.
+            if (mode !== "reserve" && !suppliers.has(item.productId)
+                && !await marketObservationCurrent(transaction, item.productId, state.syncedAt)) {
+                for (const size of Object.keys(state.available)) {
+                    state.available[size] = 0;
+                    nextStock[size] = 0;
+                }
+            }
             const reserved = state.reserved[item.size] ?? 0;
             state.reserved[item.size] = Math.max(0, reserved + (mode === "reserve" ? item.quantity : -item.quantity));
             if (mode === "received") {

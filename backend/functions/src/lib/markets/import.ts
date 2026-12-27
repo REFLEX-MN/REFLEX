@@ -218,10 +218,15 @@ export function assertFreshSupplierStock(product: Record<string, unknown>) {
 
 // Read the private source and seller snapshot in the same transaction as
 // publication or reservation. A delayed refresh must not sell withdrawn stock.
-export async function verifyMarketObservation(tx: FirebaseFirestore.Transaction, id: string, syncedAt: number) {
+export async function marketObservationCurrent(tx: FirebaseFirestore.Transaction, id: string, syncedAt: number) {
+    if (Date.now() - syncedAt >= maxStockAge) return false;
     const source = await tx.get(sources().doc(id));
     const key = source.get("marketKey");
-    if (!key || (await tx.get(db.collection("marketOffers").doc(key))).get("observedAt") !== syncedAt) {
+    return Boolean(key) && (await tx.get(db.collection("marketOffers").doc(key))).get("observedAt") === syncedAt;
+}
+
+export async function verifyMarketObservation(tx: FirebaseFirestore.Transaction, id: string, syncedAt: number) {
+    if (!await marketObservationCurrent(tx, id, syncedAt)) {
         conflict("supplier_stock_changed", "The seller listing needs to be refreshed");
     }
 }
